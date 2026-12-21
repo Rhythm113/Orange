@@ -1,0 +1,28 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# orange-core: the plan and OpenAPI types, stable ids and the YAML writer
+# (PLAN 4.1). No network, no tree-sitter.
+
+[package]
+name = "orange-core"
+description = "Orange schema types: the test plan, the OpenAPI subset, ids and emitters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+schemars.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+
+[lints]
+workspace = true

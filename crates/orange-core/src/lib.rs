@@ -1,0 +1,23 @@
+/*
+ * Orange - static analyser (Part 1): source code to a YAML test plan
+ * Author: Rhythm113
+ *
+ * orange-core holds the types every other crate speaks: the test plan
+ * (the contract with Part 2), the OpenAPI subset Orange emits, evidence
+ * locations, stable ids and the YAML writer (PLAN 4.1, 6). It does no
+ * network I/O and knows nothing about tree-sitter.
+ */
+
+pub mod emit;
+pub mod evidence;
+pub mod ids;
+pub mod ir;
+pub mod openapi;
+pub mod plan;
+
+/// Version of the `orange-plan.yaml` schema this build writes (PLAN 6.2).
+/// Part 2 refuses a major version it does not know.
+pub const SCHEMA_VERSION: &str = "1.0";
+
+/// Name written into `generator.name`.
+pub const GENERATOR_NAME: &str = "orange";

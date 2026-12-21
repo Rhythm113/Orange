@@ -1,0 +1,27 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# orange-lang: the LanguagePack trait and the packs, one cargo feature per
+# language so a build can leave a grammar out (PLAN 4.2, D5, D6).
+
+[package]
+name = "orange-lang"
+description = "Orange language packs: tree-sitter parsing behind one trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+default = ["php"]
+php = ["dep:tree-sitter-php"]
+
+# orange-core joins in Phase 1, when the packs start producing the IR.
+[dependencies]
+thiserror.workspace = true
+tree-sitter.workspace = true
+tree-sitter-php = { workspace = true, optional = true }
+
+[lints]
+workspace = true

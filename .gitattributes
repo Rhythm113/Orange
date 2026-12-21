@@ -1,0 +1,7 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# The repository is LF only (PLAN D8). Fixture sources are kept byte for byte.
+
+* text=auto eol=lf
+fixtures/** -text

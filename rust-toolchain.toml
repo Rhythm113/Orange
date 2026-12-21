@@ -1,0 +1,9 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# Pins the compiler so every machine and CI build with the same one (PLAN D7).
+
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

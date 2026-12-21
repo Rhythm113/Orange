@@ -1,0 +1,1 @@
+Not a source file. No language pack reads .txt, so the scan must not count it.

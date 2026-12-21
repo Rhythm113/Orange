@@ -1,0 +1,23 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# Build output lives on the build drive behind the target junction (PLAN D7).
+
+/target
+/orange-out
+/out
+.orange-cache/
+
+# Secrets never enter the repository. Only *.example files with fake values do.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Editor and OS noise
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

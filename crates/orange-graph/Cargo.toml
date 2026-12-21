@@ -1,0 +1,21 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# orange-graph: code graph, guards, taint and candidate rules (PLAN 4.3).
+# It speaks orange-core types only and does not depend on tree-sitter.
+# petgraph is added in Phase 2, when the graph is built (D10).
+
+[package]
+name = "orange-graph"
+description = "Orange code graph and graph-only analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+orange-core.workspace = true
+
+[lints]
+workspace = true

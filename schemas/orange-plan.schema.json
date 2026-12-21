@@ -1,0 +1,919 @@
+{
+  "$defs": {
+    "AccessExpect": {
+      "enum": [
+        "deny",
+        "allow"
+      ],
+      "type": "string"
+    },
+    "Auth": {
+      "additionalProperties": false,
+      "properties": {
+        "decided_by": {
+          "$ref": "#/$defs/DecidedBy"
+        },
+        "guards": {
+          "items": {
+            "$ref": "#/$defs/Guard"
+          },
+          "type": "array"
+        },
+        "required": {
+          "$ref": "#/$defs/AuthRequired"
+        },
+        "roles": {
+          "description": "Roles that pass every route and handler guard.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "required",
+        "roles",
+        "decided_by",
+        "guards"
+      ],
+      "type": "object"
+    },
+    "AuthRequired": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/UnknownMarker"
+        }
+      ],
+      "description": "`true`, `false` or the word `unknown` (a guard was seen but could not\nbe classified)."
+    },
+    "Body": {
+      "additionalProperties": false,
+      "properties": {
+        "content_type": {
+          "type": "string"
+        },
+        "fields": {
+          "description": "Names of the parameters carried in the body.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "content_type",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "BodyExpect": {
+      "enum": [
+        "empty_body"
+      ],
+      "type": "string"
+    },
+    "Candidate": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/Check"
+          },
+          "type": "array"
+        },
+        "class": {
+          "$ref": "#/$defs/IssueClass"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "confidence_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwe": {
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "`cand_` and 10 hex digits, see `ids::candidate_id`.",
+          "type": "string"
+        },
+        "note": {
+          "description": "One short sentence for a human. Part 2 never needs it.",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "sink": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when no sink is involved (rule BAC-4)."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for pure access-control items."
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "unresolved_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnresolvedReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present only when `status` is `unresolved`."
+        }
+      },
+      "required": [
+        "id",
+        "class",
+        "cwe",
+        "status",
+        "confidence",
+        "confidence_reasons",
+        "origin",
+        "evidence",
+        "checks",
+        "note"
+      ],
+      "type": "object"
+    },
+    "Check": {
+      "description": "One thing Part 2 should test, and the signal that confirms the issue.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Send test input in one parameter.",
+          "properties": {
+            "as_role": {
+              "type": "string"
+            },
+            "context": {
+              "type": "string"
+            },
+            "expect": {
+              "$ref": "#/$defs/InjectExpect"
+            },
+            "family": {
+              "$ref": "#/$defs/InjectFamily"
+            },
+            "in": {
+              "$ref": "#/$defs/ParamIn"
+            },
+            "kind": {
+              "const": "inject_param",
+              "type": "string"
+            },
+            "param": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "param",
+            "in",
+            "family",
+            "context",
+            "as_role",
+            "expect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Ask for an object that belongs to someone else.",
+          "properties": {
+            "as_role": {
+              "type": "string"
+            },
+            "expect": {
+              "$ref": "#/$defs/AccessExpect"
+            },
+            "in": {
+              "$ref": "#/$defs/ParamIn"
+            },
+            "kind": {
+              "const": "swap_object_id",
+              "type": "string"
+            },
+            "object_owner": {
+              "$ref": "#/$defs/ObjectOwner"
+            },
+            "param": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "param",
+            "in",
+            "as_role",
+            "object_owner",
+            "expect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Repeat the request as another role.",
+          "properties": {
+            "as_role": {
+              "type": "string"
+            },
+            "expect": {
+              "$ref": "#/$defs/AccessExpect"
+            },
+            "kind": {
+              "const": "replay_as_role",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "as_role",
+            "expect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read the body that comes with a redirect (guard without exit).",
+          "properties": {
+            "as_role": {
+              "type": "string"
+            },
+            "expect": {
+              "$ref": "#/$defs/BodyExpect"
+            },
+            "kind": {
+              "const": "inspect_redirect_body",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "as_role",
+            "expect"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Confidence": {
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
+    },
+    "DecidedBy": {
+      "enum": [
+        "graph",
+        "llm"
+      ],
+      "type": "string"
+    },
+    "Endpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/Auth"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Body"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/Candidate"
+          },
+          "type": "array"
+        },
+        "handler": {
+          "$ref": "#/$defs/Handler"
+        },
+        "id": {
+          "description": "`ep_` and 10 hex digits, see `ids::endpoint_id`.",
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/$defs/HttpMethod"
+        },
+        "operation_id": {
+          "description": "The same value as `operationId` in openapi.yaml.",
+          "type": "string"
+        },
+        "pack": {
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "$ref": "#/$defs/Parameter"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "operation_id",
+        "method",
+        "path",
+        "pack",
+        "handler",
+        "parameters",
+        "auth",
+        "candidates"
+      ],
+      "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Loc"
+        },
+        "note": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/EvidenceRole"
+        }
+      },
+      "required": [
+        "at",
+        "role",
+        "note"
+      ],
+      "type": "object"
+    },
+    "EvidenceRole": {
+      "enum": [
+        "source",
+        "propagation",
+        "sanitizer",
+        "guard",
+        "sink"
+      ],
+      "type": "string"
+    },
+    "Generator": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "prompt_version": {
+          "description": "Version of the LLM prompts used. Null with `--no-llm`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Guard": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Loc"
+        },
+        "enforced": {
+          "description": "False when the failing branch does not end the request.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/GuardKind"
+        },
+        "via": {
+          "description": "How the guard is reached, in words: a call, a decorator, an include.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "at",
+        "via",
+        "enforced"
+      ],
+      "type": "object"
+    },
+    "GuardKind": {
+      "enum": [
+        "authn",
+        "role",
+        "ownership",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "Handler": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "function": {
+          "description": "Function name, or `<file>` for a file's top-level code.",
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "line",
+        "function"
+      ],
+      "type": "object"
+    },
+    "HttpMethod": {
+      "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS",
+        "TRACE"
+      ],
+      "type": "string"
+    },
+    "InjectExpect": {
+      "enum": [
+        "sql_error_or_boolean_diff",
+        "reflected_unencoded",
+        "command_effect",
+        "file_disclosed",
+        "external_redirect",
+        "object_instantiated"
+      ],
+      "type": "string"
+    },
+    "InjectFamily": {
+      "enum": [
+        "sqli",
+        "xss",
+        "rce",
+        "path_traversal",
+        "open_redirect",
+        "deserialization"
+      ],
+      "type": "string"
+    },
+    "IssueClass": {
+      "enum": [
+        "idor",
+        "xss",
+        "rce",
+        "sqli",
+        "path_traversal",
+        "broken_access_control",
+        "deserialization",
+        "open_redirect"
+      ],
+      "type": "string"
+    },
+    "LlmRun": {
+      "additionalProperties": false,
+      "properties": {
+        "cache_hits": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "questions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "token_budget": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens_in": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens_out": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unresolved": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "questions",
+        "cache_hits",
+        "tokens_in",
+        "tokens_out",
+        "token_budget",
+        "unresolved"
+      ],
+      "type": "object"
+    },
+    "Loc": {
+      "description": "file:line, file relative to the scan root with forward slashes, line from 1",
+      "pattern": "^[^\\\\:]+:[1-9][0-9]*$",
+      "type": "string"
+    },
+    "ObjectOwner": {
+      "enum": [
+        "other_user_same_role",
+        "higher_role"
+      ],
+      "type": "string"
+    },
+    "Origin": {
+      "description": "Where a finding comes from. `rule` is always the graph rule that raised\nit; the kind is `llm` when an LLM answer changed its status or\nconfidence.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "graph",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "llm",
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "prompt_version": {
+              "type": "string"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "question": {
+              "description": "The question type that was asked.",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "rule",
+            "provider",
+            "model",
+            "prompt_version",
+            "question"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ParamIn": {
+      "enum": [
+        "query",
+        "path",
+        "header",
+        "cookie",
+        "form",
+        "json",
+        "file"
+      ],
+      "type": "string"
+    },
+    "Parameter": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "$ref": "#/$defs/Loc"
+        },
+        "in": {
+          "$ref": "#/$defs/ParamIn"
+        },
+        "name": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "type": {
+          "description": "A guess from the code: `integer` after a cast, otherwise `string`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "in",
+        "type",
+        "required",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Loc"
+          },
+          "type": "array"
+        },
+        "implies": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/RoleSource"
+        }
+      },
+      "required": [
+        "name",
+        "source"
+      ],
+      "type": "object"
+    },
+    "RoleSource": {
+      "enum": [
+        "builtin",
+        "config",
+        "heuristic",
+        "llm"
+      ],
+      "type": "string"
+    },
+    "Run": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "description": "Git HEAD of the scanned project, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files_scanned": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "llm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent with `--no-llm`."
+        },
+        "mode": {
+          "$ref": "#/$defs/RunMode"
+        },
+        "packs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root": {
+          "description": "The scan root. Every evidence path is relative to it.",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "Files that did not parse fully or could not be read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mode",
+        "root",
+        "packs",
+        "files_scanned",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "RunMode": {
+      "enum": [
+        "llm",
+        "no-llm"
+      ],
+      "type": "string"
+    },
+    "Sink": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Loc"
+        },
+        "callee": {
+          "type": "string"
+        },
+        "context": {
+          "description": "Where the value lands, for example `sql_numeric` or `html_attr`.\nThe set of names is fixed in Phase 3 with the sink catalogue.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SinkKind"
+        }
+      },
+      "required": [
+        "kind",
+        "callee",
+        "at",
+        "context"
+      ],
+      "type": "object"
+    },
+    "SinkKind": {
+      "enum": [
+        "sql",
+        "command",
+        "code_eval",
+        "file_read",
+        "file_write",
+        "file_include",
+        "html_output",
+        "deserialize",
+        "redirect"
+      ],
+      "type": "string"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Loc"
+        },
+        "in": {
+          "$ref": "#/$defs/ParamIn"
+        },
+        "param": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "param",
+        "in",
+        "at"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "oneOf": [
+        {
+          "enum": [
+            "candidate"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "unresolved",
+          "description": "An LLM answer was needed and none was obtained.",
+          "type": "string"
+        },
+        {
+          "const": "dismissed",
+          "description": "Judged safe by the LLM. Kept so a wrong answer cannot hide a finding.",
+          "type": "string"
+        }
+      ]
+    },
+    "UnknownMarker": {
+      "enum": [
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "UnresolvedReason": {
+      "enum": [
+        "no_llm",
+        "budget",
+        "invalid_output",
+        "refusal",
+        "provider_error"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The whole `orange-plan.yaml` document.",
+  "properties": {
+    "endpoints": {
+      "items": {
+        "$ref": "#/$defs/Endpoint"
+      },
+      "type": "array"
+    },
+    "generator": {
+      "$ref": "#/$defs/Generator"
+    },
+    "roles": {
+      "items": {
+        "$ref": "#/$defs/Role"
+      },
+      "type": "array"
+    },
+    "run": {
+      "$ref": "#/$defs/Run"
+    },
+    "schema_version": {
+      "description": "`major.minor`. Part 2 refuses an unknown major.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "generator",
+    "run",
+    "roles",
+    "endpoints"
+  ],
+  "title": "Plan",
+  "type": "object"
+}

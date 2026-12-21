@@ -1,0 +1,44 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# Workspace manifest. Five crates (PLAN section 4, D6). Dependency versions and
+# lints are set once here; Cargo.lock pins the exact versions (D10).
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+authors = ["Rhythm113"]
+publish = false
+
+[workspace.dependencies]
+orange-core = { path = "crates/orange-core" }
+orange-lang = { path = "crates/orange-lang" }
+orange-graph = { path = "crates/orange-graph" }
+orange-llm = { path = "crates/orange-llm" }
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["serialize", "deserialize"] }
+schemars = "1.2.3"
+clap = { version = "4.6.10", features = ["derive"] }
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tree-sitter = "0.27.3"
+tree-sitter-php = "0.25.2"
+# Tests only. Default features are off so no HTTP client enters the tree.
+jsonschema = { version = "0.67.0", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"

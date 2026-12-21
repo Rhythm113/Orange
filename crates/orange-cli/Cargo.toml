@@ -1,0 +1,33 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# orange-cli: the `orange` binary (PLAN 4.5).
+
+[package]
+name = "orange-cli"
+description = "The orange command line tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "orange"
+path = "src/main.rs"
+
+[dependencies]
+orange-core.workspace = true
+orange-lang.workspace = true
+orange-graph.workspace = true
+orange-llm.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+serde-saphyr.workspace = true
+jsonschema.workspace = true
+
+[lints]
+workspace = true

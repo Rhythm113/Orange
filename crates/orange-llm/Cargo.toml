@@ -1,0 +1,21 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# orange-llm: provider trait, adapters, redaction, cache and budget (PLAN 4.4).
+# The only crate allowed to read API keys or open a network connection. It has
+# no network dependency until Phase 5 (D10).
+
+[package]
+name = "orange-llm"
+description = "Orange LLM layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# No dependencies yet. orange-core and the provider crates join in Phase 5.
+[dependencies]
+
+[lints]
+workspace = true
