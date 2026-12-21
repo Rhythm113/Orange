@@ -7,7 +7,7 @@
 Author: Rhythm113
 
 Status: Phase 0 (walking skeleton) is done (2026-12-22): all seven acceptance criteria are met,
-results in section 8.2. Nothing is committed yet; the commit waits for the user's yes. Decisions D1
+results in section 8.2. Committed locally as 01b6128; there is no remote and nothing is pushed. Decisions D1
 to D15 are in section 14. Phase 1 (php-plain routes to OpenAPI) is next and starts on the user's
 word; its questions are in section 15.2. Next free decision number: D16.
 
@@ -701,7 +701,7 @@ Each phase ends with something that runs:
 | 7, 8 | `orange eval fixtures/<pack>` | as Phase 4 for each pack |
 | 9 | `ci/ci.sh fuzz`, `ci/ci.sh bench` | fuzz targets, large-repo timing, third-party scores |
 
-### 8.0 Phase 0 - walking skeleton - done 2026-12-22 (not committed)
+### 8.0 Phase 0 - walking skeleton - done 2026-12-22
 
 #### Acceptance criteria (Phase 0)
 
@@ -758,7 +758,7 @@ starts.
   SHA-256 in `schemas/README.md`.
 - `fixtures/empty`, `fixtures/php-smoke` (one clean file, one broken on purpose, one non-source).
 - `ci/ci.sh` with stages build, fmt, lint, test, text. `README.md`, `.gitignore`,
-  `.gitattributes`. A local git repository on branch main with no commit (D8).
+  `.gitattributes`. A local git repository on branch main (D8).
 
 #### Acceptance
 
@@ -832,7 +832,8 @@ D11 to D15 in section 14, taken by the agent; the user can overturn any of them.
 
 #### Left open
 
-- Nothing is committed. The first commit waits for the user's yes.
+- Committed locally on the user's word (01b6128, 36 files, secret scan clean). There is no remote;
+  a push waits for a repository to push to and the user's yes.
 - `docs/PLAN-SCHEMA.md` and the test that compares it with the types (section 9.3) are not written;
   proposed for Phase 2, when the roles and guards are final.
 - The OpenAPI 3.1 schema checks document structure only. A second, independent validator is a
