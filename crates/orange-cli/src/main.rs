@@ -5,7 +5,7 @@
  * The `orange` command (PLAN 4.5). Exit codes: 0 done, 1 bad usage or
  * input, 2 finished with unresolved items (from Phase 6), 3 internal
  * error. Everything a person reads goes to stderr; stdout carries only
- * what was asked for (the schema).
+ * what was asked for (the schema, a graph dump).
  */
 
 mod githead;
@@ -14,7 +14,14 @@ mod scan;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+
+/// Formats of `orange graph --dump` (D40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum DumpFormat {
+    Dot,
+    Json,
+}
 
 const EXIT_USAGE: u8 = 1;
 const EXIT_INTERNAL: u8 = 3;
@@ -51,6 +58,23 @@ enum Command {
         /// Print, for every source file, whether it is an endpoint and why not
         #[arg(long)]
         explain: bool,
+    },
+    /// Dump the code graph of a project (files, functions, routes, guards, roles, sinks)
+    Graph {
+        /// Root folder of the project
+        dir: PathBuf,
+        /// Output format
+        #[arg(long, value_enum, default_value = "dot")]
+        dump: DumpFormat,
+        /// Write the dump to this file instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Folder inside DIR that URLs start from (default: found automatically)
+        #[arg(long, value_name = "DIR")]
+        web_root: Option<String>,
+        /// Also read vendor/ and node_modules/
+        #[arg(long)]
+        include_vendor: bool,
     },
     /// Print the JSON Schema of orange-plan.yaml
     Schema {
@@ -112,6 +136,56 @@ fn main() -> ExitCode {
                         EXIT_INTERNAL
                     })
                 }
+            }
+        }
+        Command::Graph {
+            dir,
+            dump,
+            out,
+            web_root,
+            include_vendor,
+        } => {
+            let options = scan::Options {
+                root: dir,
+                /* Nothing is written; the default output folder is only
+                 * skipped by the walk, as in `orange scan`. */
+                out: PathBuf::from("orange-out"),
+                web_root,
+                include_vendor,
+                explain: false,
+            };
+            let outcome = match scan::analyse(&options) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::from(if error.is_usage() {
+                        EXIT_USAGE
+                    } else {
+                        EXIT_INTERNAL
+                    });
+                }
+            };
+            let text = match dump {
+                DumpFormat::Dot => outcome.graph.to_dot(),
+                DumpFormat::Json => outcome.graph.to_json(),
+            };
+            eprintln!(
+                "graph: {} node(s), {} edge(s)",
+                outcome.graph.node_count(),
+                outcome.graph.edge_count()
+            );
+            match out {
+                None => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Some(path) => match std::fs::write(&path, text) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("error: cannot write {}: {error}", path.display());
+                        ExitCode::from(EXIT_USAGE)
+                    }
+                },
             }
         }
         Command::Schema { out } => {

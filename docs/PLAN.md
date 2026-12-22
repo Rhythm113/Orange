@@ -6,12 +6,11 @@
 
 Author: Rhythm113
 
-Status: Phase 1 (php-plain routes to OpenAPI) is done (2026-12-22): all seven criteria met,
-results in section 8.3; an audit on the user's two production projects (section 8.4) found four
-problems, now fixed. Phase 1 and the audit fixes are committed locally as a14db39, Phase 0 as
-01b6128; there is no remote and nothing is pushed. Decisions D1 to D36 are in section
-14; the phase order stays as planned (D36). Phase 2 (code graph, guards and roles) starts on the
-user's word. Next free decision number: D37.
+Status: Phase 2 (code graph, guards and roles) is done (2026-12-22): all eight criteria met,
+results in section 8.6; not committed. Phase 1 is done (results 8.3, audit 8.4), committed locally
+as a14db39; Phase 0 as 01b6128; there is no remote and nothing is pushed. Decisions D1 to D47 are
+in section 14. Phase 3 (taint and all graph-only candidates) starts on the user's word; its
+question is in section 15.2. Next free decision number: D48.
 
 ## 1. Goals
 
@@ -285,12 +284,13 @@ evidence list is printed from.
 - Responses are `default` only. Part 1 does not know response shapes and does not invent them.
 - `servers` comes from `orange.toml` (`base_url`) or is left out. Deployment facts are not guessed.
 
-### 6.2 orange-plan.yaml (draft, schema_version 1.1)
+### 6.2 orange-plan.yaml (draft, schema_version 1.2)
 
-1.0 was the Phase 0 schema; 1.1 added `parameters[].values` and `run.web_root` (D20).
+1.0 was the Phase 0 schema; 1.1 added `parameters[].values` and `run.web_root` (D20); 1.2 added
+guard `roles` and `scope` and the guard kind `api_key` (D43).
 
 ```yaml
-schema_version: "1.1"          # major.minor. Part 2 refuses an unknown major.
+schema_version: "1.2"          # major.minor. Part 2 refuses an unknown major.
 generator:
   name: orange
   version: "0.1.0"
@@ -334,7 +334,8 @@ endpoints:
       roles: [role names]      # roles that pass every route and handler guard
       decided_by: graph | llm
       guards:
-        - {kind: authn|role|ownership|unknown, at: "file:line", via: string, enforced: bool}
+        - {kind: authn|role|ownership|api_key|unknown, at: "file:line", via: string, enforced: bool,
+           roles: [strings], scope: route|handler_entry|branch}   # roles, scope since 1.2
     candidates:
       - id: cand_<10 hex>      # sha256(endpoint id, class, param, sink function, sink callee),
                                # joined by the unit separator U+001F; no line numbers
@@ -735,7 +736,22 @@ Each phase ends with something that runs:
 | AC1.6 | A PHP file that does not parse gives a warning with file:line and the scan continues | test `php_parse_error_continues` | Agent |
 | AC1.7 | The user opens the generated spec in a viewer and the endpoints read correctly | the user's own check | User |
 
-Acceptance criteria for Phases 2 to 9 are written and shown with each phase's questions when it
+### 8.5 Phase 2 - code graph, guards and roles (php-plain) - done 2026-12-22
+
+#### Acceptance criteria (Phase 2)
+
+| # | Criterion | How it is checked | Who |
+|---|-----------|-------------------|-----|
+| AC2.1 | `auth.required` and `auth.roles` of every endpoint of `php-plain/shop` match `expected.yaml` | test `php_plain_auth` (100% on the fixture) | Agent |
+| AC2.2 | Guards are recognised as D42 says: authn, role, api_key, not enforced, unknown, through a function, through a predicate function, through an include; and look-alikes are not guards (404 on a missing row, method checks, input validation) | unit tests, positive and negative | Agent |
+| AC2.3 | Dominance as D41 says: a guard before a statement protects it, after it does not, inside one branch protects only that branch, inside a method branch protects the rest for that method | unit tests | Agent |
+| AC2.4 | `orange.toml` roles, implications and guard functions are used and win over heuristics; a malformed or unknown key is a usage error naming the line | test `orange_toml_config` | Agent |
+| AC2.5 | BAC-1 to BAC-5 each fire on their seeded fixture case and on none of the safe look-alikes | test `php_plain_bac` against `vulns` and `safe` in `expected.yaml` | Agent |
+| AC2.6 | `orange graph DIR --dump dot` and `--dump json` work, are deterministic, and hold the node and edge types of PLAN 5.2 and 5.3 that Phase 2 builds | test `graph_dump` | Agent |
+| AC2.7 | `openapi.yaml` stays valid in both validators with redocly's `security-defined` rule back on, and api-key endpoints carry an apiKey scheme | test `openapi_valid_shop`, `ci/ci.sh openapi` | Agent |
+| AC2.8 | Phase 1 results hold: every endpoint and parameter of the fixture, apart from the page D39 adds | tests of Phase 1, full regression suite | Agent |
+
+Acceptance criteria for Phases 3 to 9 are written and shown with each phase's questions when it
 starts.
 
 ### 8.2 Phase 0 results (2026-12-22, D8 to D15)
@@ -1022,6 +1038,108 @@ file by file.
 - `ci/ci.sh all` passes: 48 tests (3 new), all stages including `redocly lint`. The shop fixture
   results are unchanged (13 of 13 endpoints, 29 of 29 parameters).
 
+### 8.6 Phase 2 results (2026-12-22, D37 to D47)
+
+#### Built
+
+- PHP lowering (`orange-lang/src/php/facts.rs`, 2,308 lines): every statement list records the
+  guard sites in force before each fact (D41); a guard `if` is classified as D42 says (session
+  keys, role literals, `in_array`, `is_admin`-style flags, credentials against secrets, predicate
+  functions, unknown); call and include statements are sites resolved later; a first sink
+  catalogue with write-query detection (D45); session aliases and string tracking.
+- Route builder (`routes.rs`, 1,240 lines): guard resolution across files (function summaries,
+  guard includes, predicate functions, `orange.toml` guards, cycle and depth limits), per-route
+  guards with scope, per-sink protection, BAC-5 pages (D39), the code model.
+- `orange-core`: `config.rs` (`orange.toml`, D46), schema 1.2 (guard `roles`, `scope`, kind
+  `api_key`, D43), `ir` records for route guards, sinks, bypasses and the code model; OpenAPI
+  security from the guards (session cookie, one apiKey scheme per credential).
+- `orange-graph` (1,313 lines): `roles.rs` (role interning, implication on a petgraph graph,
+  effective access, D44), `bac.rs` (BAC-1 to BAC-5, D47), `dump.rs` (the code graph and its DOT and
+  JSON dumps, D40).
+- `orange graph DIR --dump dot|json [--out FILE]`; `orange scan` reads `orange.toml`.
+- Fixtures: `php-plain/shop` gains 8 PHP files (one case and one look-alike per rule) and
+  `expected.yaml` gains auth, `vulns` and `safe`; new `php-plain/acl` (a guard only config can
+  name).
+- `ci/redocly/redocly.yaml`: `security-defined` is on again (D27).
+
+#### Acceptance
+
+| # | Result | Evidence |
+|---|--------|----------|
+| AC2.1 | met | test `php_plain_auth`: required and roles match for 20 of 20 endpoints; role list as expected |
+| AC2.2 | met | test `guard_recognition`: 10 guard shapes found with the right kind, roles, enforcement and scope; 4 look-alikes (404 on a missing row, method check, input validation, a session key that is not a login) are not guards |
+| AC2.3 | met | test `guard_dominance`: before, after, inside a branch, a method branch (POST covered, GET not), a loop body, a later call |
+| AC2.4 | met | test `orange_toml_config`: without config the acl guard is unknown, with it role `staff` and `manager` implying it; three bad configs exit 1 naming the line or the problem |
+| AC2.5 | met | test `php_plain_bac`: 5 of 5 seeded cases found, 0 other candidates, 0 of 10 look-alikes flagged |
+| AC2.6 | met | test `graph_dump`: both formats byte-stable, 7 node kinds and 8 edge kinds present, every edge joins dumped nodes, DOT edges equal JSON edges |
+| AC2.7 | met | test `openapi_valid_shop` and `ci/ci.sh openapi` with `security-defined` on; redocly rejects the acl spec whose auth is unknown (exit 1) |
+| AC2.8 | met | all Phase 1 tests pass on the grown fixture: 20 of 20 endpoints, 37 of 37 parameters, decoys, methods, determinism |
+
+The new unit tests were checked to fail: with the `enforced` flag forced to true,
+`guard_recognition` fails; with statement lists not passing guards on, `guard_dominance` fails.
+
+#### Tests
+
+- `ci/ci.sh all` passes: 58 tests (orange-cli 22, orange-core 14, orange-graph 4, orange-lang 18),
+  clippy, rustfmt, text check, `redocly lint`. From a clean copy (84 files, empty build and tool
+  folders): all stages pass in 73 s.
+
+Baselines, compared with Phase 1:
+
+| What | Phase 1 | Phase 2 | Change |
+|------|---------|---------|--------|
+| Tests | 48 | 58 | +10 |
+| `ci/ci.sh all` from a clean copy | 63 s | 73 s | +10 s |
+| Release binary | 2,929,152 bytes | 3,732,992 bytes | +27.4% |
+| Crates in Cargo.lock | 125 | 136 | +11 (D37) |
+| Scan of `php-plain/shop`, release, median of 5 | 30 ms (21 files) | 33 ms (28 files) | +3 ms |
+| Production audit scan, project A / B | 1.4 s / 1.3 s | 1.4 s / 1.4 s | unchanged |
+
+The release binary grew 27.4%, over the 10% margin: petgraph, toml with its parser and the
+graph and guard code. Reported, not a defect.
+
+Production audit (8.4, D31): both projects still give 6 and 5 endpoints, all public, no guard and
+no candidate. That was checked by hand: none of the 11 files has a login check; the one session
+use is a timeout refresh under `isset`, which is not a guard. The CodeIgniter controllers, where
+the real guards are, stay out of reach until that pack exists (D36).
+
+#### Decisions while building
+
+None beyond D41 to D47, which were written before the code.
+
+#### Deviations
+
+- Dominance is structural (D41), not computed on a CFG with petgraph's dominators; the CFG moves
+  to Phase 3.
+- PLAN 5.2 nodes Class, Port, CallSite, Source and Sanitizer are not built; they belong to taint.
+- A guard inside a function counts only when it is in force at the function's end for every
+  method; method-limited guards inside functions are ignored.
+- An `if` whose `else` branch is the guard (`if (logged_in) { page } else { exit; }`) is not
+  recognised.
+- Ownership checks (`$row['user_id'] != $_SESSION['uid']` with 403) are read as `unknown` guards
+  when they deny, and ignored otherwise; ownership is Phase 3 (IDOR-1).
+- Three tests from earlier phases changed because the truth grew, not to pass: the page values of
+  `index.php` are now read from `expected.yaml`, the OpenAPI test checks security instead of
+  `x-orange-auth: unknown`, and one roles unit test expected `admin` to be heuristic although its
+  own config named it (config wins, D2; the test was wrong).
+
+#### Gotchas
+
+- `is_` is not a safe prefix for PHP built-ins: `is_logged_in()` was first taken for one and its
+  guard became unknown. The built-in list is now explicit.
+- A page included from a `switch` case is a dispatch target too; the first BAC-5 version looked
+  only at array-map dispatches and missed the fixture's page.
+- My first quick YAML summary of the plan was wrong (it mixed parameter fields with auth fields);
+  every check since reads the plan with a YAML parser.
+
+#### Left open
+
+- Not committed.
+- The `$_SESSION` ownership guard and IDOR-1 (Phase 3).
+- Code reached only through class methods is still not followed (D24), so guards in a
+  `$auth->check()` style are not seen; this matters for the CodeIgniter projects.
+- Not verified on Linux.
+
 ## 9. Test plan
 
 ### 9.1 Fixture apps
@@ -1078,9 +1196,10 @@ are not tuned on them without saying so.
 - Phase 9: fuzz targets for lowering (any byte string must not panic), redaction and YAML writing,
   run in a Linux container; a large-repo timing run.
 
-Baselines: build time, test count and binary size are in sections 8.2 (Phase 0) and 8.3 (Phase 1).
-Endpoint and parameter accuracy on `php-plain/shop` is 100% as of Phase 1 (8.3). Finding accuracy
-baselines are recorded after Phase 3 and compared every phase.
+Baselines: build time, test count and binary size are in sections 8.2, 8.3 and 8.6. On
+`php-plain/shop`, endpoints, parameters, auth and the BAC rules are at 100% as of Phase 2 (8.6).
+Finding accuracy baselines for the other classes are recorded after Phase 3 and compared every
+phase.
 
 ## 10. Dev environment (checked on this machine, 2026-12-22)
 
@@ -1309,6 +1428,63 @@ Decisions from the audit on production projects (2026-12-22):
   are CodeIgniter 3 and php-plain sees under 1% of their endpoints (8.4). Until that pack exists,
   audits on those projects measure only their standalone PHP files (answered 2026-12-22).
 
+Decisions at the start of Phase 2 (2026-12-22):
+
+- D37. Phase 2 downloads approved: `petgraph` 0.8.3 (code graph, role implication, dump) and
+  `toml` 1.2.3 (`orange.toml`), with their dependencies, pinned in `Cargo.lock` (answered
+  2026-12-22).
+- D38. A check that compares a request value with a secret (an environment variable, a constant,
+  a config value) and ends the request when they differ is an `api_key` guard. It allows one role
+  per credential, named `api_key:<parameter>` (for example `api_key:X-Api-Key`), source
+  `heuristic`, which does not imply `authenticated`. Part 2 then knows to send that key, not a
+  session (answered 2026-12-22).
+- D39. Rule BAC-5 (CWE-425, confidence medium): when a front controller runs a guard before it
+  includes a page, and the page has no guard of its own and no `.htaccess` deny or direct-access
+  guard, the page is an endpoint too, and it gets a broken_access_control candidate with a check
+  that requests it directly as `anonymous`. This supersedes D16 for those pages only (answered
+  2026-12-22).
+- D40. `orange graph DIR --dump dot|json`: both are plain text, tested in CI. Graphviz is not
+  installed; nothing is downloaded for viewing (answered 2026-12-22).
+
+Rules Phase 2 implements, taken by the agent at the start of the phase, open to the user:
+
+- D41. Guard dominance is computed on the structured syntax, not on a control-flow graph: a guard
+  protects every statement after it in the same statement list, everything nested in those
+  statements, and everything they include or call. A guard inside a branch protects only the rest
+  of that branch, except a branch taken for given request methods (D23), whose guards protect the
+  rest of the handler for those methods. For PHP without `goto` this gives the same answer as
+  dominance on a CFG. The CFG of PLAN 5.1 moves to Phase 3, where flow-sensitive taint needs it.
+- D42. A guard is an `if` whose condition fails on session state (authn: a session key is empty or
+  unset; role: a session value differs from a string literal, or a key named like `is_admin` is
+  false), on a request credential (D38), or on a call to a function that returns such a test, and
+  whose branch ends the request (enforced) or only redirects or answers 401/403 without ending it
+  (not enforced, rule BAC-1). A branch that ends the request with 401, 403 or a redirect to a login
+  page under a condition Orange cannot read is an `unknown` guard. A call to a function whose body
+  establishes guards on every path, and an include of a file whose top-level code does, are guards
+  too, followed to any depth.
+- D43. The plan schema becomes 1.2: guards gain optional `roles` (the roles that pass) and `scope`
+  (`route`, `handler_entry`, `branch`), and `kind` gains `api_key`. New optional fields and an enum
+  value, so the minor version rises.
+- D44. Effective access (PLAN 5.4 step 6) uses the enforced guards with scope `route` or
+  `handler_entry`. A role found by a heuristic or listed in `orange.toml` implies `authenticated`;
+  `api_key:` roles do not. `auth.roles` lists every known role that passes, sorted. No such guard:
+  `required: false`, roles `[anonymous]`. An `unknown` guard among them: `required: unknown`, roles
+  `[]`.
+- D45. Phase 2 has a first sink catalogue (sql, file_write, command, code_eval) used by the BAC
+  rules only; taint and the full catalogue are Phase 3. A sql sink is state-changing when its query
+  text starts with INSERT, UPDATE, DELETE, REPLACE, CREATE, DROP, ALTER or TRUNCATE; file_write,
+  command and code_eval always are. BAC-2 and BAC-3 consider state-changing sinks only, so a
+  read before a login check is not reported. BAC-3 needs at least two sibling endpoints in the same
+  folder, all guarded.
+- D46. `orange.toml` in the scan root: `[[roles]]` with `name` and `implies`, and `[[guards]]` with
+  `function`, `kind` (`authn` or `role`) and `roles`. A function listed there is a guard of that
+  kind whatever its body says (config wins over heuristics, D2). Unknown keys and malformed files
+  are usage errors that name the line.
+- D47. Candidate details for the access rules: BAC-1 CWE-698 high, checks `inspect_redirect_body`
+  and `replay_as_role` as anonymous; BAC-2 CWE-862 medium; BAC-3 CWE-862 medium; BAC-4 CWE-862 low;
+  BAC-5 CWE-425 medium. Each check replays as the lowest role the guard is meant to stop, expecting
+  `deny`.
+
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
 
@@ -1327,6 +1503,7 @@ All answered on 2026-12-22:
 - Phase 0: answered, D8 to D10.
 - Phase 1: answered, D16 to D19.
 - Before Phase 2: whether a CodeIgniter 3 pack comes first - answered, D36 (keep the order).
+- Phase 2: answered, D37 to D40.
 - Phase 3: Docker base images for runnable fixtures (sizes listed then).
 - Phase 5: default model per provider; whether Bedrock must also serve non-Claude models (that
   needs the AWS SDK and the Converse API instead of the `anthropic` crate); the price table.

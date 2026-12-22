@@ -1,0 +1,11 @@
+# Orange fixture php-plain/acl: project config (D46).
+# Author: Rhythm113
+
+[[roles]]
+name = "manager"
+implies = ["staff"]
+
+[[guards]]
+function = "must_be_staff"
+kind = "role"
+roles = ["staff"]

@@ -15,12 +15,14 @@ Part 2 (not here) runs against the server and verifies each candidate.
 
 ## State
 
-Phase 1 of 10 is done: for plain PHP projects (no framework), `orange scan`
-finds every endpoint, its methods and its parameters, and writes them to both
-files. It follows includes and functions, understands front controllers
-(`index.php?page=x`), and skips include-only files, guarded files, folders a
-`.htaccess` denies, and `vendor/` and `node_modules/`. Auth, roles and
-findings come in Phases 2 and 3. The full plan, decisions and results are in
+Phase 2 of 10 is done: for plain PHP projects (no framework), `orange scan`
+finds every endpoint, its methods, parameters, login and role checks, and
+writes them to both files. It follows includes and functions, understands
+front controllers (`index.php?page=x`), and skips include-only files, guarded
+files, folders a `.htaccess` denies, and `vendor/` and `node_modules/`. Each
+endpoint says whether it needs a login, which roles pass, and through which
+guards; five access-control rules (BAC-1 to BAC-5) report broken checks.
+Injection findings come in Phase 3. The full plan, decisions and results are in
 [docs/PLAN.md](docs/PLAN.md).
 
 ## Quick start
@@ -37,6 +39,10 @@ cargo run -p orange-cli -- scan path/to/project --web-root public --out orange-o
 ```
 
 ```bash
+cargo run -p orange-cli -- graph fixtures/php-plain/shop --dump dot --out shop.dot
+```
+
+```bash
 cargo run -p orange-cli -- schema
 ```
 
@@ -49,13 +55,29 @@ of its own and exactly one of `public/`, `public_html/`, `htdocs/`, `www/`
 does. `--include-vendor` reads `vendor/` and `node_modules/` too. `--explain`
 prints, for every source file, whether it is an endpoint and why not.
 
+An optional `orange.toml` in the scan root names roles and guard functions
+that the heuristics cannot read:
+
+```toml
+[[roles]]
+name = "manager"
+implies = ["staff"]
+
+[[guards]]
+function = "must_be_staff"
+kind = "role"            # authn or role
+roles = ["staff"]
+```
+
 ## Known limits today
 
 - Plain PHP only. Framework routing (CodeIgniter, Laravel) and Python and
   JavaScript come in later phases; on a framework app this pack finds only the
   standalone PHP files.
-- Every endpoint has `auth.required: unknown`; guards and roles are Phase 2.
-- No candidate issues yet; those are Phase 3.
+- Guards are read from session checks, credential checks, functions and
+  includes. A check Orange cannot read gives `auth.required: unknown`; name it
+  in `orange.toml`. Ownership checks are Phase 3.
+- Only access-control candidates so far; injection classes are Phase 3.
 - Class methods and method calls are not followed; `match` is not read as a
   front-controller dispatch.
 - `.htaccess` deny rules are honoured as Apache would; on nginx those files are

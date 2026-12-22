@@ -2,10 +2,11 @@
  * Orange - static analyser (Part 1): source code to a YAML test plan
  * Author: Rhythm113
  *
- * Phase 1 acceptance tests (PLAN 8.1): the real `orange` binary scans
- * fixtures/php-plain/shop and the result is compared with the fixture's
- * hand-written expected.yaml. Every mismatch is printed with its endpoint
- * and parameter, so a failure says exactly what was missed or invented.
+ * Phase 1 and 2 acceptance tests (PLAN 8.1, 8.5): the real `orange` binary
+ * scans fixtures/php-plain/shop and the result is compared with the
+ * fixture's hand-written expected.yaml. Every mismatch is printed with its
+ * endpoint and parameter, so a failure says exactly what was missed or
+ * invented.
  */
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +32,8 @@ struct Expected {
     endpoints: Vec<ExpectedEndpoint>,
     not_endpoints: Vec<NotEndpoint>,
     skipped: Vec<String>,
+    vulns: Vec<RuleCase>,
+    safe: Vec<RuleCase>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,7 +43,25 @@ struct ExpectedEndpoint {
     path: String,
     #[serde(default)]
     body: Option<String>,
+    auth: ExpectedAuth,
     params: Vec<ExpectedParam>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedAuth {
+    required: bool,
+    roles: Vec<String>,
+}
+
+/// A rule and the endpoint (`METHOD /path`) it must or must not fire on.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleCase {
+    rule: String,
+    endpoint: String,
+    #[allow(dead_code)]
+    why: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -328,6 +349,140 @@ fn php_plain_params() {
 }
 
 #[test]
+fn php_plain_auth() {
+    /* AC2.1: auth.required and the exact role set of every endpoint. */
+    let (plan, _) = shop_plan("php_plain_auth");
+    let expected = expected();
+    let found = found_endpoints(&plan);
+    let mut problems = Vec::new();
+    for e in &expected.endpoints {
+        let Some(endpoint) = found.get(&(e.method.clone(), e.path.clone())) else {
+            problems.push(format!("{} {}: endpoint missing", e.method, e.path));
+            continue;
+        };
+        let auth = &endpoint["auth"];
+        if auth["required"] != e.auth.required {
+            problems.push(format!(
+                "{} {}: required {} (want {})",
+                e.method, e.path, auth["required"], e.auth.required
+            ));
+        }
+        let roles: Vec<&str> = auth["roles"]
+            .as_array()
+            .expect("roles")
+            .iter()
+            .filter_map(|r| r.as_str())
+            .collect();
+        if roles != e.auth.roles {
+            problems.push(format!(
+                "{} {}: roles {roles:?} (want {:?})",
+                e.method, e.path, e.auth.roles
+            ));
+        }
+        if auth["decided_by"] != "graph" {
+            problems.push(format!(
+                "{} {}: decided_by {}",
+                e.method, e.path, auth["decided_by"]
+            ));
+        }
+    }
+    let matched = expected.endpoints.len() - problems.len();
+    eprintln!("auth matches {matched}/{}", expected.endpoints.len());
+    assert!(
+        problems.is_empty(),
+        "{} problem(s):\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+
+    /* The role list: built-in, heuristic admin, the api key credential. */
+    let roles: Vec<(&str, &str)> = plan["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap_or(""),
+                r["source"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("admin", "heuristic"),
+            ("anonymous", "builtin"),
+            ("api_key:X-Api-Key", "heuristic"),
+            ("authenticated", "builtin")
+        ]
+    );
+}
+
+#[test]
+fn php_plain_bac() {
+    /* AC2.5: each BAC rule fires on its seeded case and on no safe
+     * look-alike; no other candidate is emitted (precision 100%). */
+    let (plan, _) = shop_plan("php_plain_bac");
+    let expected = expected();
+    let mut fired: BTreeSet<(String, String)> = BTreeSet::new();
+    for endpoint in plan["endpoints"].as_array().expect("list") {
+        let key = format!(
+            "{} {}",
+            endpoint["method"].as_str().unwrap_or(""),
+            endpoint["path"].as_str().unwrap_or("")
+        );
+        for candidate in endpoint["candidates"].as_array().expect("candidates") {
+            assert_eq!(candidate["origin"]["kind"], "graph");
+            assert_eq!(candidate["class"], "broken_access_control");
+            assert_eq!(candidate["status"], "candidate");
+            assert!(
+                !candidate["checks"].as_array().expect("checks").is_empty(),
+                "every candidate says what Part 2 should check"
+            );
+            fired.insert((
+                candidate["origin"]["rule"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                key.clone(),
+            ));
+        }
+    }
+    let want: BTreeSet<(String, String)> = expected
+        .vulns
+        .iter()
+        .map(|v| (v.rule.clone(), v.endpoint.clone()))
+        .collect();
+    let missed: Vec<_> = want.difference(&fired).collect();
+    let extra: Vec<_> = fired.difference(&want).collect();
+    let false_positive: Vec<_> = expected
+        .safe
+        .iter()
+        .filter(|s| fired.contains(&(s.rule.clone(), s.endpoint.clone())))
+        .collect();
+    eprintln!(
+        "BAC: {}/{} seeded found, {} extra, {} of {} safe look-alikes flagged",
+        want.len() - missed.len(),
+        want.len(),
+        extra.len(),
+        false_positive.len(),
+        expected.safe.len()
+    );
+    assert!(
+        missed.is_empty() && extra.is_empty() && false_positive.is_empty(),
+        "missed {missed:?}\nnot in the truth {extra:?}\nfired on safe cases {false_positive:?}"
+    );
+    /* Every rule is seeded at least once. */
+    for rule in ["BAC-1", "BAC-2", "BAC-3", "BAC-4", "BAC-5"] {
+        assert!(want.iter().any(|(r, _)| r == rule), "{rule} is not seeded");
+        assert!(
+            expected.safe.iter().any(|s| s.rule == rule),
+            "{rule} has no safe look-alike"
+        );
+    }
+}
+
+#[test]
 fn openapi_valid_shop() {
     /* AC1.5, first half: the official OpenAPI 3.1 schema. The second
      * validator (redocly lint) runs in `ci/ci.sh openapi`. */
@@ -372,11 +527,30 @@ fn openapi_valid_shop() {
         let operation = &api["paths"][endpoint["path"].as_str().expect("path")][method.as_str()];
         assert_eq!(operation["operationId"], endpoint["operation_id"]);
         assert_eq!(operation["x-orange-endpoint-id"], endpoint["id"]);
-        assert_eq!(
-            operation["x-orange-auth"], "unknown",
-            "no guard analysis before Phase 2 (D21)"
+        assert_eq!(operation["x-orange-roles"], endpoint["auth"]["roles"]);
+        /* AC2.7: auth decided for every endpoint, so security is always
+         * set; an empty list means public. */
+        assert!(
+            operation.get("x-orange-auth").is_none(),
+            "no unknown auth in the fixture"
         );
+        let security = operation["security"].as_array().expect("security is set");
+        assert_eq!(security.is_empty(), endpoint["auth"]["required"] == false);
     }
+    let download = &api["paths"]["/download.php"]["get"]["security"];
+    assert_eq!(
+        download,
+        &serde_json::json!([{"api_key_X-Api-Key": []}]),
+        "D38"
+    );
+    assert_eq!(
+        api["components"]["securitySchemes"]["api_key_X-Api-Key"],
+        serde_json::json!({"type": "apiKey", "in": "header", "name": "X-Api-Key", "x-orange-inferred": true})
+    );
+    assert_eq!(
+        api["paths"]["/admin/users.php"]["get"]["security"],
+        serde_json::json!([{"session": []}])
+    );
     let page = &api["paths"]["/index.php"]["get"]["parameters"]
         .as_array()
         .expect("list")
@@ -384,10 +558,14 @@ fn openapi_valid_shop() {
         .find(|p| p["name"] == "page")
         .cloned()
         .expect("page parameter");
-    assert_eq!(
-        page["schema"]["enum"],
-        serde_json::json!(["home", "invoice", "search"])
-    );
+    let want_values = expected()
+        .endpoints
+        .iter()
+        .find(|e| e.path == "/index.php")
+        .and_then(|e| e.params.iter().find(|p| p.name == "page"))
+        .map(|p| p.values.clone())
+        .expect("page values in expected.yaml");
+    assert_eq!(page["schema"]["enum"], serde_json::json!(want_values));
 }
 
 #[test]

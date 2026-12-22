@@ -14,14 +14,37 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use orange_core::config::GuardConfigKind;
 use orange_core::evidence::Loc;
-use orange_core::ir::{Diagnostic, Route};
-use orange_core::plan::{Body as PlanBody, Handler, HttpMethod, ParamIn, Parameter};
+use orange_core::ir::{
+    Bypass, CallEdge, CodeModel, Diagnostic, FunctionInfo, IncludeEdge, Route, RouteGuard,
+    RouteSink,
+};
+use orange_core::plan::{
+    Body as PlanBody, GuardKind, GuardScope, Handler, HttpMethod, ParamIn, Parameter,
+};
 
 use super::facts::{
-    Container, Ctx, DispatchTag, FileFacts, IncludeTarget, InputRef, MethodCheck, Read,
+    Active, Container, Ctx, DispatchTag, FileFacts, GuardRef, GuardSyntax, GuardTest,
+    IncludeTarget, InputRef, MethodCheck, Read, Sink, SiteKind,
 };
 use crate::{Project, join_normalize, parent_dir};
+
+/// A body of the project: file index and function index (None for the
+/// file's top-level code).
+type BodyId = (usize, Option<usize>);
+
+/// One guard as written, before it is seen from a route.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct GuardDef {
+    kind: GuardKind,
+    roles: Vec<String>,
+    at: Loc,
+    enforced: bool,
+}
+
+/// A guard and how it is reached, in words.
+type DefVia = (GuardDef, String);
 
 /// Bodies visited for one endpoint before the walk stops with a warning.
 const MAX_VISITS: usize = 20_000;
@@ -77,6 +100,18 @@ struct Reach {
     dynamic: Vec<(Container, Ctx)>,
     /// Files included, and whether through a dispatch branch.
     included: Vec<(String, bool)>,
+    /// Every site visited that may be a guard, with its merged context.
+    sites: Vec<(GuardRef, Ctx)>,
+    /// Sinks with their merged context, file and function.
+    sinks: Vec<(Sink, BodyId, Ctx)>,
+    /// Pages included through a dispatch: path, include location, and the
+    /// guard sites in force at the include (D39).
+    dispatch_includes: Vec<(String, Loc, BTreeSet<GuardRef>)>,
+    /// The entry's guard sites in force at its end (D41).
+    end: Vec<Active>,
+    /// The include closure, for resolving calls of guard sites.
+    closure: HashSet<usize>,
+    entry_dir: String,
 }
 
 struct Builder<'a> {
@@ -86,12 +121,20 @@ struct Builder<'a> {
     functions: HashMap<&'a str, Vec<(usize, usize)>>,
     project: &'a Project<'a>,
     diagnostics: BTreeSet<Diagnostic>,
+    /// Calls and includes as reach followed them, for the code model.
+    call_edges: BTreeSet<(BodyId, BodyId, u32)>,
+    include_edges: BTreeSet<(usize, Option<String>, u32)>,
 }
 
-pub(crate) fn build(
-    facts: &[FileFacts],
-    project: &Project<'_>,
-) -> (Vec<Route>, Vec<FileRole>, Vec<Diagnostic>) {
+/// What the route builder returns.
+pub(crate) struct Built {
+    pub routes: Vec<Route>,
+    pub roles: Vec<FileRole>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub code_model: CodeModel,
+}
+
+pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
     let mut by_path = HashMap::new();
     let mut functions: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     for (i, file) in facts.iter().enumerate() {
@@ -109,6 +152,8 @@ pub(crate) fn build(
         functions,
         project,
         diagnostics: BTreeSet::new(),
+        call_edges: BTreeSet::new(),
+        include_edges: BTreeSet::new(),
     };
 
     let denied = denied_dirs(project);
@@ -163,11 +208,48 @@ pub(crate) fn build(
             })
         })
         .collect();
+    /* D39: a page a front controller includes behind a guard, with no
+     * guard of its own, is reachable directly and so an endpoint. */
+    let mut bypasses: BTreeMap<&str, Bypass> = BTreeMap::new();
+    for (index, reach) in &reaches {
+        let front = url_path(&facts[*index].path, project.web_root);
+        for (page, include_at, refs) in &reach.dispatch_includes {
+            let guards: Vec<RouteGuard> = builder
+                .resolve_refs(refs, None, reach)
+                .into_iter()
+                .filter(|(def, _)| def.enforced)
+                .map(|(def, via)| route_guard(def, via, GuardScope::Branch))
+                .collect();
+            if guards.is_empty() || bypasses.contains_key(page.as_str()) {
+                continue;
+            }
+            if let Some((&known, _)) = builder.by_path.get_key_value(page.as_str()) {
+                bypasses.insert(
+                    known,
+                    Bypass {
+                        front_controller: front.clone(),
+                        include_at: include_at.clone(),
+                        guards,
+                    },
+                );
+            }
+        }
+    }
+
     let mut routes = Vec::new();
     for (index, reach) in &reaches {
         let file = &facts[*index];
-        let not_endpoint = if dispatch_targets.contains(file.path.as_str()) {
+        let own_guard = || {
+            builder
+                .resolve_actives(*index, None, &reach.end, None, reach)
+                .iter()
+                .any(|(def, _)| def.enforced)
+        };
+        let bypass = bypasses.get(file.path.as_str()).filter(|_| !own_guard());
+        let not_endpoint = if dispatch_targets.contains(file.path.as_str()) && bypass.is_none() {
             Some(NotEndpoint::DispatchTarget)
+        } else if bypass.is_some() {
+            None
         } else if included_by_any.contains(file.path.as_str())
             && file.top.reads.is_empty()
             && file.top.dynamic_reads.is_empty()
@@ -187,7 +269,7 @@ pub(crate) fn build(
             not_endpoint,
         });
         if not_endpoint.is_none() {
-            routes.extend(builder.routes_for(*index, reach));
+            routes.extend(builder.routes_for(*index, reach, bypass));
         }
     }
 
@@ -206,14 +288,43 @@ pub(crate) fn build(
 
     roles.sort_by(|a, b| a.path.cmp(&b.path));
     routes.sort_by(|a, b| (a.path.as_str(), a.method).cmp(&(b.path.as_str(), b.method)));
-    (routes, roles, builder.diagnostics.into_iter().collect())
+    let code_model = builder.code_model();
+    Built {
+        routes,
+        roles,
+        diagnostics: builder.diagnostics.into_iter().collect(),
+        code_model,
+    }
+}
+
+fn route_guard(def: GuardDef, via: String, scope: GuardScope) -> RouteGuard {
+    RouteGuard {
+        kind: def.kind,
+        roles: def.roles,
+        at: def.at,
+        via,
+        enforced: def.enforced,
+        scope,
+    }
+}
+
+fn applies(methods: Option<&Vec<HttpMethod>>, method: Option<HttpMethod>) -> bool {
+    match (methods, method) {
+        (Some(list), Some(m)) => list.contains(&m),
+        _ => true,
+    }
 }
 
 impl<'a> Builder<'a> {
     fn reach(&mut self, entry: usize) -> Reach {
         let entry_dir = parent_dir(&self.facts[entry].path).to_string();
         let closure = self.include_closure(entry, &entry_dir);
-        let mut reach = Reach::default();
+        let mut reach = Reach {
+            end: self.facts[entry].top.end_active.clone(),
+            closure: closure.clone(),
+            entry_dir: entry_dir.clone(),
+            ..Reach::default()
+        };
         let mut queue: VecDeque<(usize, Option<usize>, Ctx)> = VecDeque::new();
         let mut seen: HashSet<(usize, Option<usize>, Ctx)> = HashSet::new();
         queue.push_back((entry, None, Ctx::default()));
@@ -234,11 +345,40 @@ impl<'a> Builder<'a> {
                 None => &facts.top,
                 Some(i) => &facts.functions[i].body,
             };
+            /* A fact's context: the context the body was reached in, plus
+             * the guard sites of this body in force before the fact. */
+            let local = |l: &Ctx| -> Ctx {
+                let mut merged = ctx.within(l);
+                merged.guards.extend(l.after.iter().map(|a| GuardRef {
+                    file: index_u32(file),
+                    function: function.map(index_u32),
+                    site: a.site,
+                    methods: a.methods.clone(),
+                }));
+                merged.after.clear();
+                merged
+            };
 
             for read in &body.reads {
                 let mut read = read.clone();
-                read.ctx = ctx.within(&read.ctx);
+                read.ctx = local(&read.ctx);
                 reach.reads.push((read, file));
+            }
+            for (i, site) in body.sites.iter().enumerate() {
+                reach.sites.push((
+                    GuardRef {
+                        file: index_u32(file),
+                        function: function.map(index_u32),
+                        site: index_u32(i),
+                        methods: None,
+                    },
+                    local(&site.ctx),
+                ));
+            }
+            for sink in &body.sinks {
+                reach
+                    .sinks
+                    .push((sink.clone(), (file, function), local(&sink.ctx)));
             }
             reach.checks.extend(body.method_checks.iter().cloned());
             for dispatch in &body.dispatches {
@@ -247,13 +387,9 @@ impl<'a> Builder<'a> {
                     .push((dispatch.input.clone(), dispatch.values.clone()));
             }
             reach.output |= body.output;
-            reach
-                .raw_body
-                .extend(body.raw_body.iter().map(|c| ctx.within(c)));
+            reach.raw_body.extend(body.raw_body.iter().map(&local));
             for dynamic in &body.dynamic_reads {
-                reach
-                    .dynamic
-                    .push((dynamic.container, ctx.within(&dynamic.ctx)));
+                reach.dynamic.push((dynamic.container, local(&dynamic.ctx)));
                 self.diagnostics.insert(Diagnostic::note(
                     format!("{}:{}", facts.path, dynamic.line),
                     "reads a whole request array, or one with a key that is not a literal; some parameters may be missing",
@@ -261,8 +397,13 @@ impl<'a> Builder<'a> {
             }
 
             for include in &body.includes {
-                let site = ctx.within(&include.ctx);
+                let site = local(&include.ctx);
                 for (resolved, dispatch) in self.resolve(&include.target, &facts.path, &entry_dir) {
+                    self.include_edges.insert((
+                        file,
+                        resolved.as_ref().ok().cloned(),
+                        include.line,
+                    ));
                     match resolved {
                         Ok(path) => {
                             let mut inner = site.clone();
@@ -272,6 +413,17 @@ impl<'a> Builder<'a> {
                                     index,
                                     value,
                                 });
+                            }
+                            /* A page included from a dispatch branch, by a
+                             * switch case or an array map (D39). */
+                            if inner.dispatch.is_some()
+                                && let Ok(at) = Loc::new(facts.path.clone(), include.line)
+                            {
+                                reach.dispatch_includes.push((
+                                    path.clone(),
+                                    at,
+                                    site.guards.clone(),
+                                ));
                             }
                             reach
                                 .included
@@ -294,19 +446,13 @@ impl<'a> Builder<'a> {
             }
 
             for call in &body.calls {
-                let Some(definitions) = self.functions.get(call.name.as_str()) else {
-                    continue;
-                };
-                let mut chosen: Vec<(usize, usize)> = definitions
-                    .iter()
-                    .copied()
-                    .filter(|(f, _)| closure.contains(f))
-                    .collect();
-                if chosen.is_empty() && definitions.len() == 1 {
-                    chosen = definitions.clone();
-                }
-                for (target_file, target_function) in chosen {
-                    let key = (target_file, Some(target_function), ctx.within(&call.ctx));
+                for (target_file, target_function) in self.resolve_call(&call.name, &closure) {
+                    self.call_edges.insert((
+                        (file, function),
+                        (target_file, Some(target_function)),
+                        call.line,
+                    ));
+                    let key = (target_file, Some(target_function), local(&call.ctx));
                     if seen.insert(key.clone()) {
                         queue.push_back(key);
                     }
@@ -314,6 +460,322 @@ impl<'a> Builder<'a> {
             }
         }
         reach
+    }
+
+    /// The functions a call can run (D24): those defined in a file the
+    /// entry includes, or else the only function of that name.
+    fn resolve_call(&self, name: &str, closure: &HashSet<usize>) -> Vec<(usize, usize)> {
+        let Some(definitions) = self.functions.get(name) else {
+            return Vec::new();
+        };
+        let chosen: Vec<(usize, usize)> = definitions
+            .iter()
+            .copied()
+            .filter(|(f, _)| closure.contains(f))
+            .collect();
+        if chosen.is_empty() && definitions.len() == 1 {
+            definitions.clone()
+        } else {
+            chosen
+        }
+    }
+
+    /// The guards that guard sites establish, for one method (None: any).
+    fn resolve_refs(
+        &self,
+        refs: &BTreeSet<GuardRef>,
+        method: Option<HttpMethod>,
+        reach: &Reach,
+    ) -> Vec<DefVia> {
+        let mut out: Vec<DefVia> = Vec::new();
+        for r in refs.iter().filter(|r| applies(r.methods.as_ref(), method)) {
+            for item in self.site_defs(
+                r.file as usize,
+                r.function.map(|f| f as usize),
+                r.site as usize,
+                reach,
+                &mut Vec::new(),
+            ) {
+                if !out.iter().any(|(d, _)| d == &item.0) {
+                    out.push(item);
+                }
+            }
+        }
+        out
+    }
+
+    fn resolve_actives(
+        &self,
+        file: usize,
+        function: Option<usize>,
+        actives: &[Active],
+        method: Option<HttpMethod>,
+        reach: &Reach,
+    ) -> Vec<DefVia> {
+        let refs: BTreeSet<GuardRef> = actives
+            .iter()
+            .map(|a| GuardRef {
+                file: index_u32(file),
+                function: function.map(index_u32),
+                site: a.site,
+                methods: a.methods.clone(),
+            })
+            .collect();
+        self.resolve_refs(&refs, method, reach)
+    }
+
+    /// The guards one site establishes, followed through calls and
+    /// includes (D42). `stack` stops recursion through cycles.
+    fn site_defs(
+        &self,
+        file: usize,
+        function: Option<usize>,
+        site: usize,
+        reach: &Reach,
+        stack: &mut Vec<BodyId>,
+    ) -> Vec<DefVia> {
+        let facts = &self.facts[file];
+        let body = body_of(facts, function);
+        let Some(site) = body.sites.get(site) else {
+            return Vec::new();
+        };
+        let Ok(here) = Loc::new(facts.path.clone(), site.line) else {
+            return Vec::new();
+        };
+        match &site.kind {
+            SiteKind::Guard(syntax) => {
+                let place = match function {
+                    Some(i) => format!("check in {}()", facts.functions[i].name),
+                    None => format!("check in {}", facts.path),
+                };
+                self.guard_defs(syntax, here, reach)
+                    .into_iter()
+                    .map(|def| (def, place.clone()))
+                    .collect()
+            }
+            SiteKind::Call(name) => {
+                let via = format!("{name}() called at {here}");
+                if let Some(config) = self.project.config.guard_for(name) {
+                    let at = self.function_loc(name, reach).unwrap_or(here);
+                    let def = GuardDef {
+                        kind: match config.kind {
+                            GuardConfigKind::Authn => GuardKind::Authn,
+                            GuardConfigKind::Role => GuardKind::Role,
+                        },
+                        roles: sorted(config.roles.clone()),
+                        at,
+                        enforced: true,
+                    };
+                    return vec![(def, format!("{via} (orange.toml)"))];
+                }
+                let mut out = Vec::new();
+                for (target_file, target_function) in self.resolve_call(name, &reach.closure) {
+                    let id = (target_file, Some(target_function));
+                    if stack.contains(&id) || stack.len() >= MAX_GUARD_DEPTH {
+                        continue;
+                    }
+                    stack.push(id);
+                    for (def, _) in self.summary(target_file, Some(target_function), reach, stack) {
+                        out.push((def, via.clone()));
+                    }
+                    stack.pop();
+                }
+                out
+            }
+            SiteKind::Include(index) => {
+                let Some(include) = body.includes.get(*index) else {
+                    return Vec::new();
+                };
+                if matches!(include.target, IncludeTarget::Dispatch { .. }) {
+                    return Vec::new();
+                }
+                let mut out = Vec::new();
+                for (resolved, _) in self.resolve(&include.target, &facts.path, &reach.entry_dir) {
+                    let Ok(path) = resolved else { continue };
+                    let Some(&target) = self.by_path.get(path.as_str()) else {
+                        continue;
+                    };
+                    let id = (target, None);
+                    if stack.contains(&id) || stack.len() >= MAX_GUARD_DEPTH {
+                        continue;
+                    }
+                    stack.push(id);
+                    for (def, _) in self.summary(target, None, reach, stack) {
+                        out.push((def, format!("include of {path} at {here}")));
+                    }
+                    stack.pop();
+                }
+                out
+            }
+        }
+    }
+
+    /// The guards a body establishes on every path to its end, for every
+    /// method: what calling or including it guarantees (D42).
+    fn summary(
+        &self,
+        file: usize,
+        function: Option<usize>,
+        reach: &Reach,
+        stack: &mut Vec<BodyId>,
+    ) -> Vec<DefVia> {
+        let body = body_of(&self.facts[file], function);
+        body.end_active
+            .iter()
+            .filter(|a| a.methods.is_none())
+            .flat_map(|a| self.site_defs(file, function, a.site as usize, reach, stack))
+            .collect()
+    }
+
+    /// The guards an `if` stands for (D42), one per test it makes.
+    fn guard_defs(&self, syntax: &GuardSyntax, at: Loc, reach: &Reach) -> Vec<GuardDef> {
+        let mut kinds: Vec<(GuardKind, Vec<String>)> = Vec::new();
+        let mut push = |kind: GuardKind, roles: Vec<String>| {
+            let item = (kind, sorted(roles));
+            if !kinds.contains(&item) {
+                kinds.push(item);
+            }
+        };
+        for test in &syntax.tests {
+            match test {
+                GuardTest::Authn => push(GuardKind::Authn, Vec::new()),
+                GuardTest::Role(roles) => push(GuardKind::Role, roles.clone()),
+                GuardTest::ApiKey(input) => {
+                    push(GuardKind::ApiKey, vec![format!("api_key:{}", input.key)])
+                }
+                GuardTest::Unknown => push(GuardKind::Unknown, Vec::new()),
+                GuardTest::Predicate(name) => {
+                    if let Some(config) = self.project.config.guard_for(name) {
+                        match config.kind {
+                            GuardConfigKind::Authn => push(GuardKind::Authn, Vec::new()),
+                            GuardConfigKind::Role => push(GuardKind::Role, config.roles.clone()),
+                        }
+                        continue;
+                    }
+                    let returns: Vec<&GuardTest> = self
+                        .resolve_call(name, &reach.closure)
+                        .into_iter()
+                        .flat_map(|(f, i)| self.facts[f].functions[i].body.returns.iter())
+                        .filter(|t| !matches!(t, GuardTest::Predicate(_) | GuardTest::Unknown))
+                        .collect();
+                    if returns.is_empty() {
+                        if syntax.ends && syntax.denies {
+                            push(GuardKind::Unknown, Vec::new());
+                        }
+                        continue;
+                    }
+                    for t in returns {
+                        match t {
+                            GuardTest::Authn => push(GuardKind::Authn, Vec::new()),
+                            GuardTest::Role(roles) => push(GuardKind::Role, roles.clone()),
+                            GuardTest::ApiKey(input) => {
+                                push(GuardKind::ApiKey, vec![format!("api_key:{}", input.key)])
+                            }
+                            GuardTest::Predicate(_) | GuardTest::Unknown => {}
+                        }
+                    }
+                }
+            }
+        }
+        kinds
+            .into_iter()
+            .map(|(kind, roles)| GuardDef {
+                kind,
+                roles,
+                at: at.clone(),
+                enforced: syntax.ends,
+            })
+            .collect()
+    }
+
+    /// Where a function is defined, for a guard named in `orange.toml`.
+    fn function_loc(&self, name: &str, reach: &Reach) -> Option<Loc> {
+        let (file, index) = *self.resolve_call(name, &reach.closure).first()?;
+        let facts = &self.facts[file];
+        Loc::new(facts.path.clone(), facts.functions[index].line).ok()
+    }
+
+    /// Every guard that runs for one method, once per guard (PLAN 5.4):
+    /// those in force at the end of the handler first (handler_entry),
+    /// then those that cover part of it (branch).
+    fn route_guards(&self, entry: usize, reach: &Reach, method: HttpMethod) -> Vec<RouteGuard> {
+        let mut out: Vec<RouteGuard> = Vec::new();
+        let add = |def: GuardDef, via: String, scope: GuardScope, out: &mut Vec<RouteGuard>| {
+            let seen = out.iter().any(|g| {
+                g.kind == def.kind
+                    && g.roles == def.roles
+                    && g.at == def.at
+                    && g.enforced == def.enforced
+            });
+            if !seen {
+                out.push(route_guard(def, via, scope));
+            }
+        };
+        for (def, via) in self.resolve_actives(entry, None, &reach.end, Some(method), reach) {
+            add(def, via, GuardScope::HandlerEntry, &mut out);
+        }
+        for (r, ctx) in &reach.sites {
+            if !applies(ctx.methods.as_ref(), Some(method)) {
+                continue;
+            }
+            for (def, via) in self.site_defs(
+                r.file as usize,
+                r.function.map(|f| f as usize),
+                r.site as usize,
+                reach,
+                &mut Vec::new(),
+            ) {
+                add(def, via, GuardScope::Branch, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The code model for the graph dump (PLAN 5.2, 5.3).
+    fn code_model(&self) -> CodeModel {
+        let mut functions = Vec::new();
+        let mut index: HashMap<BodyId, usize> = HashMap::new();
+        for (i, file) in self.facts.iter().enumerate() {
+            index.insert((i, None), functions.len());
+            functions.push(FunctionInfo {
+                file: file.path.clone(),
+                name: "<file>".to_string(),
+                line: 1,
+            });
+            for (j, function) in file.functions.iter().enumerate() {
+                index.insert((i, Some(j)), functions.len());
+                functions.push(FunctionInfo {
+                    file: file.path.clone(),
+                    name: function.name.clone(),
+                    line: function.line,
+                });
+            }
+        }
+        let calls = self
+            .call_edges
+            .iter()
+            .filter_map(|(from, to, line)| {
+                Some(CallEdge {
+                    from: *index.get(from)?,
+                    to: *index.get(to)?,
+                    line: *line,
+                })
+            })
+            .collect();
+        let includes = self
+            .include_edges
+            .iter()
+            .map(|(from, to, line)| IncludeEdge {
+                from_file: self.facts[*from].path.clone(),
+                to_file: to.clone(),
+                line: *line,
+            })
+            .collect();
+        CodeModel {
+            functions,
+            calls,
+            includes,
+        }
     }
 
     /// Files an entry includes, directly or through other includes, used
@@ -425,7 +887,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn routes_for(&self, entry: usize, reach: &Reach) -> Vec<Route> {
+    fn routes_for(&self, entry: usize, reach: &Reach, bypass: Option<&Bypass>) -> Vec<Route> {
         let file = &self.facts[entry].path;
         let path = url_path(file, self.project.web_root);
         let mut values: HashMap<&InputRef, Vec<String>> = HashMap::new();
@@ -442,6 +904,8 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|method| {
                 let (params, body) = self.params_for(method, reach, &values);
+                let guards = self.route_guards(entry, reach, method);
+                let sinks = self.route_sinks(reach, method, &guards);
                 Route {
                     method,
                     path: path.clone(),
@@ -453,9 +917,65 @@ impl<'a> Builder<'a> {
                     },
                     params,
                     body,
+                    guards,
+                    sinks,
+                    bypass: bypass.cloned(),
                 }
             })
             .collect()
+    }
+
+    /// The sinks reached for one method, each with the enforced guards
+    /// that run before it on every path (D41), as indexes into `guards`.
+    fn route_sinks(
+        &self,
+        reach: &Reach,
+        method: HttpMethod,
+        guards: &[RouteGuard],
+    ) -> Vec<RouteSink> {
+        let mut out: Vec<RouteSink> = Vec::new();
+        for (sink, (file, function), ctx) in &reach.sinks {
+            if !applies(ctx.methods.as_ref(), Some(method)) {
+                continue;
+            }
+            let facts = &self.facts[*file];
+            let Ok(at) = Loc::new(facts.path.clone(), sink.line) else {
+                continue;
+            };
+            let protecting = self.resolve_refs(&ctx.guards, Some(method), reach);
+            let mut guarded_by: Vec<usize> = protecting
+                .iter()
+                .filter(|(def, _)| def.enforced)
+                .filter_map(|(def, _)| {
+                    guards.iter().position(|g| {
+                        g.kind == def.kind && g.roles == def.roles && g.at == def.at && g.enforced
+                    })
+                })
+                .collect();
+            guarded_by.sort_unstable();
+            guarded_by.dedup();
+            let item = RouteSink {
+                kind: sink.kind,
+                callee: sink.callee.clone(),
+                at,
+                function: match function {
+                    Some(i) => facts.functions[*i].name.clone(),
+                    None => "<file>".to_string(),
+                },
+                state_changing: sink.state_changing,
+                guarded_by,
+            };
+            /* The same sink reached on two paths keeps the weakest
+             * protection: an unguarded path is what matters. */
+            match out
+                .iter_mut()
+                .find(|s| s.at == item.at && s.callee == item.callee)
+            {
+                Some(existing) => existing.guarded_by.retain(|g| item.guarded_by.contains(g)),
+                None => out.push(item),
+            }
+        }
+        out
     }
 
     fn params_for(
@@ -624,6 +1144,26 @@ fn methods(reach: &Reach) -> Vec<HttpMethod> {
     set.sort();
     set.dedup();
     set
+}
+
+/// How deep guard summaries follow calls and includes.
+const MAX_GUARD_DEPTH: usize = 32;
+
+fn index_u32(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+fn body_of(facts: &FileFacts, function: Option<usize>) -> &super::facts::Body {
+    match function {
+        Some(i) => &facts.functions[i].body,
+        None => &facts.top,
+    }
+}
+
+fn sorted(mut list: Vec<String>) -> Vec<String> {
+    list.sort();
+    list.dedup();
+    list
 }
 
 fn method_has_body(method: HttpMethod) -> bool {

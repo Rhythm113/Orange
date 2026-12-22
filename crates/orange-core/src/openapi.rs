@@ -16,12 +16,14 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::plan::{AuthRequired, Endpoint, ParamIn, Parameter as PlanParameter, Plan};
+use crate::plan::{
+    AuthRequired, Endpoint, GuardKind, GuardScope, ParamIn, Parameter as PlanParameter, Plan,
+};
 
 pub const OPENAPI_VERSION: &str = "3.1.0";
 
-/// Name of the one security scheme Orange writes until a project config
-/// names the real one (Phase 2).
+/// Name of the scheme for login and role guards: a session cookie whose
+/// real name Orange does not know.
 pub const SESSION_SCHEME: &str = "session";
 
 const JSON_SCHEMA_TYPES: [&str; 6] = ["string", "integer", "number", "boolean", "array", "object"];
@@ -156,7 +158,7 @@ impl OpenApi {
     ) -> Result<Self, OpenApiError> {
         let mut paths: BTreeMap<String, BTreeMap<String, Operation>> = BTreeMap::new();
         let mut operation_ids = std::collections::BTreeSet::new();
-        let mut uses_session = false;
+        let mut schemes: BTreeMap<String, SecurityScheme> = BTreeMap::new();
 
         for endpoint in &plan.endpoints {
             if !endpoint.path.starts_with('/') {
@@ -167,8 +169,8 @@ impl OpenApi {
                     endpoint.operation_id.clone(),
                 ));
             }
-            let operation = operation_for(endpoint);
-            uses_session |= operation.security.as_ref().is_some_and(|s| !s.is_empty());
+            let (operation, used) = operation_for(endpoint);
+            schemes.extend(used);
 
             let method = endpoint.method.as_str().to_ascii_lowercase();
             let slot = paths.entry(endpoint.path.clone()).or_default();
@@ -180,16 +182,8 @@ impl OpenApi {
             }
         }
 
-        let components = uses_session.then(|| Components {
-            security_schemes: BTreeMap::from([(
-                SESSION_SCHEME.to_string(),
-                SecurityScheme {
-                    ty: "apiKey".to_string(),
-                    location: "cookie".to_string(),
-                    name: SESSION_SCHEME.to_string(),
-                    inferred: true,
-                },
-            )]),
+        let components = (!schemes.is_empty()).then_some(Components {
+            security_schemes: schemes,
         });
 
         Ok(Self {
@@ -211,7 +205,75 @@ impl OpenApi {
     }
 }
 
-fn operation_for(endpoint: &Endpoint) -> Operation {
+/// The security requirement of an endpoint that needs auth, and the
+/// schemes it uses: the session cookie for login and role guards, one
+/// apiKey scheme per credential (D38). All are needed together.
+fn security_for(endpoint: &Endpoint) -> BTreeMap<String, SecurityScheme> {
+    let mut schemes = BTreeMap::new();
+    let counted = endpoint.auth.guards.iter().filter(|g| {
+        g.enforced
+            && matches!(
+                g.scope,
+                None | Some(GuardScope::Route | GuardScope::HandlerEntry)
+            )
+    });
+    for guard in counted {
+        match guard.kind {
+            GuardKind::ApiKey => {
+                for role in &guard.roles {
+                    let name = role.strip_prefix("api_key:").unwrap_or(role);
+                    let location = endpoint
+                        .parameters
+                        .iter()
+                        .find(|p| p.name == name)
+                        .map(|p| match p.location {
+                            ParamIn::Query => "query",
+                            ParamIn::Cookie => "cookie",
+                            _ => "header",
+                        })
+                        .unwrap_or("header");
+                    let key: String = format!("api_key_{name}")
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    schemes.insert(
+                        key,
+                        SecurityScheme {
+                            ty: "apiKey".to_string(),
+                            location: location.to_string(),
+                            name: name.to_string(),
+                            inferred: true,
+                        },
+                    );
+                }
+            }
+            _ => {
+                schemes.insert(SESSION_SCHEME.to_string(), session_scheme());
+            }
+        }
+    }
+    if schemes.is_empty() {
+        schemes.insert(SESSION_SCHEME.to_string(), session_scheme());
+    }
+    schemes
+}
+
+fn session_scheme() -> SecurityScheme {
+    SecurityScheme {
+        ty: "apiKey".to_string(),
+        location: "cookie".to_string(),
+        name: SESSION_SCHEME.to_string(),
+        inferred: true,
+    }
+}
+
+fn operation_for(endpoint: &Endpoint) -> (Operation, BTreeMap<String, SecurityScheme>) {
     let mut parameters = Vec::new();
     let mut body_fields: Vec<&PlanParameter> = Vec::new();
     for param in &endpoint.parameters {
@@ -230,19 +292,19 @@ fn operation_for(endpoint: &Endpoint) -> Operation {
         }
     }
 
+    let mut used = BTreeMap::new();
     let (security, auth_note) = match endpoint.auth.required {
-        AuthRequired::Known(true) => (
-            Some(vec![BTreeMap::from([(
-                SESSION_SCHEME.to_string(),
-                Vec::new(),
-            )])]),
-            None,
-        ),
+        AuthRequired::Known(true) => {
+            used = security_for(endpoint);
+            let requirement: BTreeMap<String, Vec<String>> =
+                used.keys().map(|k| (k.clone(), Vec::new())).collect();
+            (Some(vec![requirement]), None)
+        }
         AuthRequired::Known(false) => (Some(Vec::new()), None),
         AuthRequired::Unknown(_) => (None, Some("unknown".to_string())),
     };
 
-    Operation {
+    let operation = Operation {
         operation_id: endpoint.operation_id.clone(),
         parameters,
         request_body: request_body_for(endpoint, &body_fields),
@@ -256,7 +318,8 @@ fn operation_for(endpoint: &Endpoint) -> Operation {
         endpoint_id: endpoint.id.clone(),
         roles: endpoint.auth.roles.clone(),
         auth_note,
-    }
+    };
+    (operation, used)
 }
 
 fn request_body_for(endpoint: &Endpoint, fields: &[&PlanParameter]) -> Option<RequestBody> {

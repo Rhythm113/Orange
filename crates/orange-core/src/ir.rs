@@ -9,7 +9,8 @@
  * graph needs joins this module in Phase 2.
  */
 
-use crate::plan::{Body, Handler, HttpMethod, Parameter};
+use crate::evidence::Loc;
+use crate::plan::{Body, GuardKind, GuardScope, Handler, HttpMethod, Parameter, SinkKind};
 
 /// One source file that a language pack accepted.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +34,88 @@ pub struct Route {
     pub handler: Handler,
     pub params: Vec<Parameter>,
     pub body: Option<Body>,
+    /// Every guard that runs for this method, once per guard and way of
+    /// reaching it (Phase 2).
+    pub guards: Vec<RouteGuard>,
+    /// Sinks of the first catalogue (D45) reached for this method.
+    pub sinks: Vec<RouteSink>,
+    /// Set when this route is also a page a front controller includes
+    /// behind a guard, and can be requested directly (D39).
+    pub bypass: Option<Bypass>,
+}
+
+/// One guard as seen from one route.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RouteGuard {
+    pub kind: GuardKind,
+    /// The roles the guard lets through as written: role names for a role
+    /// guard, `api_key:<name>` for a credential, empty for authn.
+    pub roles: Vec<String>,
+    /// Where the test is.
+    pub at: Loc,
+    /// How the route reaches it, in words.
+    pub via: String,
+    pub enforced: bool,
+    pub scope: GuardScope,
+}
+
+/// One sink as seen from one route.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RouteSink {
+    pub kind: SinkKind,
+    pub callee: String,
+    pub at: Loc,
+    /// Name of the function the sink is in, `<file>` for top-level code.
+    pub function: String,
+    /// Changes state (D45): a write query, a file write, a command.
+    pub state_changing: bool,
+    /// Indexes into the route's `guards` of the guards that run before it
+    /// on every path to it (D41).
+    pub guarded_by: Vec<usize>,
+}
+
+/// A page that a front controller reaches through a guard (D39).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bypass {
+    /// URL path of the front controller.
+    pub front_controller: String,
+    /// The include in the front controller.
+    pub include_at: Loc,
+    /// The guards the front controller runs before that include.
+    pub guards: Vec<RouteGuard>,
+}
+
+/// What the graph dump shows besides routes (PLAN 5.2, 5.3): functions,
+/// calls and includes, as the pack resolved them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeModel {
+    pub functions: Vec<FunctionInfo>,
+    pub calls: Vec<CallEdge>,
+    pub includes: Vec<IncludeEdge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FunctionInfo {
+    pub file: String,
+    /// `<file>` for a file's top-level code.
+    pub name: String,
+    pub line: u32,
+}
+
+/// A call from one function to another, by index into `functions`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CallEdge {
+    pub from: usize,
+    pub to: usize,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IncludeEdge {
+    pub from_file: String,
+    /// None when the include could not be resolved.
+    pub to_file: Option<String>,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -431,6 +431,24 @@
         "kind": {
           "$ref": "#/$defs/GuardKind"
         },
+        "roles": {
+          "description": "The roles the guard lets through, as written in the code or the\nconfig. Empty for authn (any logged-in user) and unknown guards.\nSince 1.2 (D43).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How much of the endpoint the guard covers. Since 1.2 (D43)."
+        },
         "via": {
           "description": "How the guard is reached, in words: a call, a decorator, an include.",
           "type": "string"
@@ -445,13 +463,42 @@
       "type": "object"
     },
     "GuardKind": {
-      "enum": [
-        "authn",
-        "role",
-        "ownership",
-        "unknown"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "authn",
+            "role",
+            "ownership",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "api_key",
+          "description": "A request credential compared with a secret (D38). Since 1.2.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardScope": {
+      "description": "PLAN 5.4 step 4. Only `route` and `handler_entry` guards count for the\nendpoint's access; a `branch` guard covers part of the handler.",
+      "oneOf": [
+        {
+          "const": "route",
+          "description": "Middleware, decorator or route file: before the handler runs.",
+          "type": "string"
+        },
+        {
+          "const": "handler_entry",
+          "description": "Inside the handler, before everything after it.",
+          "type": "string"
+        },
+        {
+          "const": "branch",
+          "description": "Inside one branch of the handler only.",
+          "type": "string"
+        }
+      ]
     },
     "Handler": {
       "additionalProperties": false,

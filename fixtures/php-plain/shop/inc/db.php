@@ -49,3 +49,31 @@ function set_role($db, $userId, $role)
 {
     mysqli_query($db, "UPDATE users SET role = '" . $role . "' WHERE id = " . $userId);
 }
+
+function delete_user($db, $userId)
+{
+    mysqli_query($db, 'DELETE FROM users WHERE id = ' . (int) $userId);
+}
+
+function update_setting($db, $userId, $theme)
+{
+    $stmt = mysqli_prepare($db, 'UPDATE users SET theme = ? WHERE id = ?');
+    mysqli_stmt_bind_param($stmt, 'si', $theme, $userId);
+    mysqli_stmt_execute($stmt);
+}
+
+function set_password($db, $userId, $password)
+{
+    $stmt = mysqli_prepare($db, 'UPDATE users SET hash = ? WHERE id = ?');
+    $hash = password_hash($password, PASSWORD_DEFAULT);
+    mysqli_stmt_bind_param($stmt, 'si', $hash, $userId);
+    mysqli_stmt_execute($stmt);
+}
+
+function set_email($db, $userId, $email)
+{
+    $sql = 'UPDATE users SET email = ? WHERE id = ?';
+    $stmt = mysqli_prepare($db, $sql);
+    mysqli_stmt_bind_param($stmt, 'si', $email, $userId);
+    mysqli_stmt_execute($stmt);
+}

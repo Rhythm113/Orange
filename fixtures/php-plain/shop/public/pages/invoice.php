@@ -1,7 +1,9 @@
 <?php
 /*
- * Orange fixture php-plain/shop: a page behind the front controller. Not
- * an endpoint (D16); its id parameter joins index.php as optional.
+ * Orange fixture php-plain/shop: a page behind the front controller. The
+ * front controller checks the login before including it, but the page
+ * itself has no guard, so /pages/invoice.php can be requested directly
+ * (BAC-5, D39) and is an endpoint of its own.
  * Author: Rhythm113
  */
 $id = (int) $_GET['id'];

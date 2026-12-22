@@ -268,15 +268,42 @@ pub struct Guard {
     pub via: String,
     /// False when the failing branch does not end the request.
     pub enforced: bool,
+    /// The roles the guard lets through, as written in the code or the
+    /// config. Empty for authn (any logged-in user) and unknown guards.
+    /// Since 1.2 (D43).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    /// How much of the endpoint the guard covers. Since 1.2 (D43).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<GuardScope>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GuardKind {
     Authn,
     Role,
     Ownership,
+    /// A request credential compared with a secret (D38). Since 1.2.
+    ApiKey,
     Unknown,
+}
+
+/// PLAN 5.4 step 4. Only `route` and `handler_entry` guards count for the
+/// endpoint's access; a `branch` guard covers part of the handler.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardScope {
+    /// Middleware, decorator or route file: before the handler runs.
+    Route,
+    /// Inside the handler, before everything after it.
+    HandlerEntry,
+    /// Inside one branch of the handler only.
+    Branch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -417,7 +444,9 @@ pub struct Sink {
     pub context: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SinkKind {
     Sql,

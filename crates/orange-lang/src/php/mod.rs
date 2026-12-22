@@ -54,10 +54,12 @@ impl PhpPlain {
             }
         }
 
-        let (routes, roles, diagnostics) = routes::build(&all_facts, project);
-        output.explain = explain(&output.files, &roles, &routes, project.web_root);
-        output.routes = routes;
-        output.diagnostics.extend(diagnostics);
+        let built = routes::build(&all_facts, project);
+        let roles = built.roles;
+        output.explain = explain(&output.files, &roles, &built.routes, project.web_root);
+        output.routes = built.routes;
+        output.code_model = built.code_model;
+        output.diagnostics.extend(built.diagnostics);
         output.diagnostics.sort();
         output.diagnostics.dedup();
         (output, roles)
@@ -132,7 +134,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use orange_core::ir::Route;
-    use orange_core::plan::{HttpMethod, ParamIn};
+    use orange_core::plan::{GuardKind, GuardScope, HttpMethod, ParamIn};
 
     use super::*;
     use crate::ProjectFile;
@@ -191,19 +193,30 @@ mod tests {
 
     /* A small project in memory: (path, source) pairs, web root "". */
     fn analyse(files: &[(&str, &str)]) -> (PackOutput, Vec<FileRole>) {
-        let files: Vec<ProjectFile> = files
+        analyse_with(files_in(files), &orange_core::config::Config::default())
+    }
+
+    fn files_in(files: &[(&str, &str)]) -> Vec<ProjectFile> {
+        files
             .iter()
             .map(|(path, source)| ProjectFile {
                 path: path.to_string(),
                 source: source.as_bytes().to_vec(),
             })
-            .collect();
+            .collect()
+    }
+
+    fn analyse_with(
+        files: Vec<ProjectFile>,
+        config: &orange_core::config::Config,
+    ) -> (PackOutput, Vec<FileRole>) {
         let all_paths: BTreeSet<String> = files.iter().map(|f| f.path.clone()).collect();
         let project = Project {
             files: &files,
             aux: &[],
             all_paths: &all_paths,
             web_root: "",
+            config,
         };
         PhpPlain.analyse_with_roles(&project)
     }
@@ -442,6 +455,230 @@ mod tests {
             "{:?}",
             output.diagnostics
         );
+    }
+
+    /// (kind, roles, enforced, scope) of a route's guards.
+    fn guards_of(route: &Route) -> Vec<(GuardKind, Vec<String>, bool, GuardScope)> {
+        route
+            .guards
+            .iter()
+            .map(|g| (g.kind, g.roles.clone(), g.enforced, g.scope))
+            .collect()
+    }
+
+    const G: &str = "<?php\nfunction check() { if (empty($_SESSION['uid'])) { exit; } }\nfunction remove_all() { unlink('e'); }\nfunction logged() { return isset($_SESSION['user']); }\n";
+
+    #[test]
+    fn guard_recognition() {
+        /* AC2.2: D42, positive and negative. */
+        let (output, _) = analyse(&[
+            ("g.php", G),
+            (
+                "authn.php",
+                "<?php\nif (empty($_SESSION['uid'])) { header('Location: /login.php'); exit; }\necho 1;\n",
+            ),
+            (
+                "role.php",
+                "<?php\nif ($_SESSION['role'] !== 'editor') { http_response_code(403); exit; }\necho 1;\n",
+            ),
+            (
+                "flag.php",
+                "<?php\nif (empty($_SESSION['is_admin'])) { exit; }\necho 1;\n",
+            ),
+            (
+                "inarray.php",
+                "<?php\nif (!in_array($_SESSION['role'], ['b', 'a'])) { die(); }\necho 1;\n",
+            ),
+            (
+                "key.php",
+                "<?php\nif ($_GET['token'] !== API_TOKEN) { http_response_code(401); exit; }\necho 1;\n",
+            ),
+            (
+                "loose.php",
+                "<?php\nif (!isset($_SESSION['uid'])) { header('Location: login.php'); }\necho 1;\n",
+            ),
+            (
+                "unknown.php",
+                "<?php\nif (!acl_check()) { http_response_code(403); exit; }\necho 1;\n",
+            ),
+            ("viafn.php", "<?php\nrequire 'g.php';\ncheck();\necho 1;\n"),
+            (
+                "guard_inc.php",
+                "<?php\nif (empty($_SESSION['uid'])) { exit; }\n",
+            ),
+            ("viainc.php", "<?php\nrequire 'guard_inc.php';\necho 1;\n"),
+            (
+                "pred.php",
+                "<?php\nrequire 'g.php';\nif (!logged()) { exit; }\necho 1;\n",
+            ),
+            (
+                "notfound.php",
+                "<?php\n$r = find($_GET['id']);\nif (!$r) { http_response_code(404); exit; }\necho $r;\n",
+            ),
+            (
+                "method.php",
+                "<?php\nif ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(403); exit; }\necho 1;\n",
+            ),
+            (
+                "valid.php",
+                "<?php\nif (!is_numeric($_GET['n'])) { http_response_code(400); exit; }\necho 1;\n",
+            ),
+            (
+                "cart.php",
+                "<?php\nif (empty($_SESSION['cart'])) { $cart = []; }\necho 1;\n",
+            ),
+        ]);
+        let entry = GuardScope::HandlerEntry;
+        let get = |path: &str| guards_of(route(&output, HttpMethod::Get, path));
+        let s = |v: &[&str]| v.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+        assert_eq!(get("/authn.php"), [(GuardKind::Authn, s(&[]), true, entry)]);
+        assert_eq!(
+            get("/role.php"),
+            [(GuardKind::Role, s(&["editor"]), true, entry)]
+        );
+        assert_eq!(
+            get("/flag.php"),
+            [(GuardKind::Role, s(&["admin"]), true, entry)]
+        );
+        assert_eq!(
+            get("/inarray.php"),
+            [(GuardKind::Role, s(&["a", "b"]), true, entry)]
+        );
+        assert_eq!(
+            get("/key.php"),
+            [(GuardKind::ApiKey, s(&["api_key:token"]), true, entry)]
+        );
+        assert_eq!(
+            get("/loose.php"),
+            [(GuardKind::Authn, s(&[]), false, entry)],
+            "redirect without exit"
+        );
+        assert_eq!(
+            get("/unknown.php"),
+            [(GuardKind::Unknown, s(&[]), true, entry)]
+        );
+        assert_eq!(
+            get("/viafn.php"),
+            [(GuardKind::Authn, s(&[]), true, entry)],
+            "through a function"
+        );
+        assert_eq!(
+            get("/viainc.php"),
+            [(GuardKind::Authn, s(&[]), true, entry)],
+            "through an include"
+        );
+        assert_eq!(
+            get("/pred.php"),
+            [(GuardKind::Authn, s(&[]), true, entry)],
+            "through a predicate function"
+        );
+        let via = &route(&output, HttpMethod::Get, "/viafn.php").guards[0];
+        assert_eq!(via.at.to_string(), "g.php:2");
+        assert_eq!(via.via, "check() called at viafn.php:3");
+        for path in ["/notfound.php", "/method.php", "/valid.php", "/cart.php"] {
+            let found: Vec<_> = output
+                .routes
+                .iter()
+                .filter(|r| r.path == path)
+                .flat_map(|r| r.guards.iter())
+                .collect();
+            assert!(found.is_empty(), "{path} has no guard: {found:?}");
+        }
+    }
+
+    #[test]
+    fn guard_dominance() {
+        /* AC2.3: D41. A sink's guarded_by lists the guards that run before
+         * it on every path. */
+        let (output, _) = analyse(&[
+            ("g.php", G),
+            (
+                "before.php",
+                "<?php\nrequire 'g.php';\ncheck();\nunlink($_GET['f']);\n",
+            ),
+            (
+                "after.php",
+                "<?php\nrequire 'g.php';\nunlink($_GET['f']);\ncheck();\n",
+            ),
+            (
+                "branch.php",
+                "<?php\nrequire 'g.php';\nif ($_GET['a'] == 'x') { check(); unlink('a'); }\nunlink('b');\n",
+            ),
+            (
+                "method.php",
+                "<?php\nrequire 'g.php';\nif ($_SERVER['REQUEST_METHOD'] === 'POST') { check(); }\nunlink('c');\necho 1;\n",
+            ),
+            (
+                "loop.php",
+                "<?php\nrequire 'g.php';\nforeach ($_GET as $k => $v) { check(); }\nunlink('d');\n",
+            ),
+            (
+                "callee.php",
+                "<?php\nrequire 'g.php';\ncheck();\nremove_all();\necho 1;\n",
+            ),
+        ]);
+        let sink_guarded = |method: HttpMethod, path: &str, line: u32| -> bool {
+            let r = route(&output, method, path);
+            let sink = r
+                .sinks
+                .iter()
+                .find(|s| s.at.line() == line)
+                .unwrap_or_else(|| panic!("no sink at line {line} of {path}: {:?}", r.sinks));
+            !sink.guarded_by.is_empty()
+        };
+        assert!(
+            sink_guarded(HttpMethod::Get, "/before.php", 4),
+            "guard before protects"
+        );
+        assert!(
+            !sink_guarded(HttpMethod::Get, "/after.php", 3),
+            "guard after does not"
+        );
+        assert_eq!(
+            route(&output, HttpMethod::Get, "/after.php").guards[0].scope,
+            GuardScope::HandlerEntry
+        );
+        assert!(
+            sink_guarded(HttpMethod::Get, "/branch.php", 3),
+            "inside the branch, after the guard"
+        );
+        assert!(
+            !sink_guarded(HttpMethod::Get, "/branch.php", 4),
+            "after the branch"
+        );
+        assert_eq!(
+            route(&output, HttpMethod::Get, "/branch.php").guards[0].scope,
+            GuardScope::Branch
+        );
+        assert!(
+            sink_guarded(HttpMethod::Post, "/method.php", 4),
+            "a POST branch guard covers the rest for POST"
+        );
+        assert!(
+            !sink_guarded(HttpMethod::Get, "/method.php", 4),
+            "but not for GET"
+        );
+        assert!(
+            route(&output, HttpMethod::Get, "/method.php")
+                .guards
+                .is_empty()
+        );
+        assert!(
+            !sink_guarded(HttpMethod::Get, "/loop.php", 4),
+            "a guard in a loop body does not cover what follows"
+        );
+        let callee = route(&output, HttpMethod::Get, "/callee.php");
+        let remove = callee
+            .sinks
+            .iter()
+            .find(|s| s.at.to_string() == "g.php:3")
+            .expect("sink in remove_all()");
+        assert_eq!(remove.function, "remove_all");
+        assert!(
+            !remove.guarded_by.is_empty(),
+            "the guard covers what a later call does"
+        );
+        assert!(remove.state_changing);
     }
 
     #[test]

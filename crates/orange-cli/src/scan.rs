@@ -21,8 +21,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use orange_core::config::{CONFIG_FILE, Config, ConfigError, MAX_CONFIG_BYTES};
 use orange_core::emit::{self, EmitError};
-use orange_core::ir::{Diagnostic, Route, Severity, SourceFile};
+use orange_core::ir::{CodeModel, Diagnostic, Route, Severity, SourceFile};
 use orange_core::openapi::{OpenApi, OpenApiError};
 use orange_core::plan::{Generator, Plan, Run, RunMode};
 use orange_lang::{MAX_SOURCE_BYTES, Project, ProjectFile};
@@ -49,6 +50,8 @@ pub enum ScanError {
     #[error("--web-root {0}: give a folder inside the scan root, as a relative path")]
     BadWebRoot(String),
     #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
     OpenApi(#[from] OpenApiError),
     #[error(transparent)]
     Emit(#[from] EmitError),
@@ -63,8 +66,17 @@ impl ScanError {
                 | ScanError::Io { .. }
                 | ScanError::TooManyFiles
                 | ScanError::BadWebRoot(_)
+                | ScanError::Config(_)
         )
     }
+}
+
+/// A finished analysis, before anything is written.
+#[derive(Debug)]
+pub struct Outcome {
+    pub plan: Plan,
+    pub graph: orange_graph::CodeGraph,
+    pub warnings: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -84,11 +96,46 @@ pub struct Summary {
     pub endpoints: usize,
 }
 
+/// `orange scan`: analyse and write both files.
 pub fn run(options: &Options) -> Result<Summary, ScanError> {
+    let outcome = analyse(options)?;
+    let api = OpenApi::from_plan("Orange scan", &outcome.plan, None)?;
+    emit::write_outputs(&options.out, &outcome.plan, &api)?;
+    Ok(Summary {
+        files_scanned: outcome.plan.run.files_scanned,
+        warnings: outcome.warnings,
+        endpoints: outcome.plan.endpoints.len(),
+    })
+}
+
+/// Reads `orange.toml` from the scan root, if there is one (D46).
+fn load_config(root: &Path) -> Result<Config, ScanError> {
+    let path = root.join(CONFIG_FILE);
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {
+            if meta.len() > MAX_CONFIG_BYTES as u64 {
+                return Err(ConfigError::TooLarge(
+                    usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                )
+                .into());
+            }
+            let text = fs::read_to_string(&path).map_err(|source| ScanError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            Ok(Config::parse(&text)?)
+        }
+        _ => Ok(Config::default()),
+    }
+}
+
+/// Walks, parses and analyses the project; writes nothing.
+pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
     let root = options.root.as_path();
     if !root.is_dir() {
         return Err(ScanError::NotAFolder(root.to_path_buf()));
     }
+    let config = load_config(root)?;
     let explicit_web_root = options
         .web_root
         .as_deref()
@@ -103,6 +150,7 @@ pub fn run(options: &Options) -> Result<Summary, ScanError> {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut files: Vec<SourceFile> = Vec::new();
     let mut routes: Vec<Route> = Vec::new();
+    let mut model = CodeModel::default();
     let mut packs_used = BTreeSet::new();
     let mut web_root_used: Option<String> = None;
 
@@ -146,6 +194,7 @@ pub fn run(options: &Options) -> Result<Summary, ScanError> {
             aux: &aux,
             all_paths: &all_paths,
             web_root: &web_root,
+            config: &config,
         };
         let output = pack.analyse(&project);
         if !output.files.is_empty() {
@@ -159,6 +208,18 @@ pub fn run(options: &Options) -> Result<Summary, ScanError> {
         files.extend(output.files);
         routes.extend(output.routes);
         diagnostics.extend(output.diagnostics);
+        /* One pack today; with more, indexes are shifted past the
+         * functions already added. */
+        let offset = model.functions.len();
+        model.functions.extend(output.code_model.functions);
+        model
+            .calls
+            .extend(output.code_model.calls.into_iter().map(|mut c| {
+                c.from += offset;
+                c.to += offset;
+                c
+            }));
+        model.includes.extend(output.code_model.includes);
     }
 
     diagnostics.sort();
@@ -170,7 +231,7 @@ pub fn run(options: &Options) -> Result<Summary, ScanError> {
         }
     }
 
-    let analysis = orange_graph::analyse(&files, &routes);
+    let analysis = orange_graph::analyse(&files, &routes, &model, &config);
     let mut plan = Plan {
         schema_version: orange_core::SCHEMA_VERSION.to_string(),
         generator: Generator {
@@ -193,13 +254,10 @@ pub fn run(options: &Options) -> Result<Summary, ScanError> {
     };
     plan.normalize();
 
-    let api = OpenApi::from_plan("Orange scan", &plan, None)?;
-    emit::write_outputs(&options.out, &plan, &api)?;
-
-    Ok(Summary {
-        files_scanned: plan.run.files_scanned,
+    Ok(Outcome {
+        plan,
+        graph: analysis.graph,
         warnings,
-        endpoints: plan.endpoints.len(),
     })
 }
 

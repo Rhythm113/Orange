@@ -1,36 +1,48 @@
-# Orange fixture php-plain/shop - ground truth for Phase 1 (PLAN 8.1)
+# Orange fixture php-plain/shop - ground truth (PLAN 8.1, 8.5)
 # Author: Rhythm113
 #
-# The endpoints, methods and parameters a careful reader finds in this
-# code. "required" and "type" follow the rules of D25, "values" D16,
-# methods D23, and the endpoint rules D22. Vulnerabilities and safe
+# The endpoints, methods, parameters and access a careful reader finds in
+# this code. "required" and "type" follow D25, "values" D16, methods D23,
+# the endpoint rules D22 and D39, auth and roles D42 and D44. "vulns" are
+# the seeded access-control issues (rule must fire), "safe" their
+# look-alikes (rule must not fire). Injection issues and their safe
 # look-alikes are added in Phase 3.
 #
-# Written by hand before the Phase 1 analysis existed. When the analysis
-# and this file disagree, the analysis is checked against the code first;
-# this file changes only when it is the one that is wrong, and the change
-# is listed in the phase results.
+# Written by hand before the analysis it checks. When the analysis and this
+# file disagree, the analysis is checked against the code first; this file
+# changes only when it is the one that is wrong, and the change is listed
+# in the phase results.
 
 web_root: public
-files_scanned: 21
+files_scanned: 28
 warnings: 0
 
 endpoints:
   - method: GET
     path: /index.php
+    auth: {required: false, roles: [anonymous]}
     params:
-      - {name: page, in: query, type: string, required: false, values: [home, invoice, search]}
+      - {name: page, in: query, type: string, required: false, values: [home, invoice, account, search]}
       - {name: lang, in: cookie, type: string, required: false}
       - {name: id, in: query, type: integer, required: false}
+      - {name: tab, in: query, type: string, required: false}
       - {name: q, in: query, type: string, required: false}
 
   - method: GET
+    path: /pages/invoice.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: id, in: query, type: integer, required: true}
+
+  - method: GET
     path: /partials/nav.php
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: page, in: query, type: string, required: false}
 
   - method: GET
     path: /login.php
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: next, in: query, type: string, required: false}
       - {name: lang, in: cookie, type: string, required: false}
@@ -39,6 +51,7 @@ endpoints:
   - method: POST
     path: /login.php
     body: application/x-www-form-urlencoded
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: next, in: query, type: string, required: false}
       - {name: user, in: form, type: string, required: true}
@@ -49,6 +62,7 @@ endpoints:
   - method: POST
     path: /profile.php
     body: multipart/form-data
+    auth: {required: true, roles: [admin, authenticated]}
     params:
       - {name: display_name, in: form, type: string, required: true}
       - {name: theme, in: cookie, type: string, required: false}
@@ -56,18 +70,27 @@ endpoints:
 
   - method: GET
     path: /download.php
+    auth: {required: true, roles: ["api_key:X-Api-Key"]}
     params:
       - {name: X-Api-Key, in: header, type: string, required: false}
       - {name: name, in: query, type: string, required: false}
 
   - method: GET
+    path: /export.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: status, in: query, type: string, required: false}
+
+  - method: GET
     path: /api/orders.php
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: status, in: query, type: string, required: false}
 
   - method: POST
     path: /api/orders.php
     body: application/json
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: product_id, in: json, type: integer, required: true}
       - {name: qty, in: json, type: integer, required: true}
@@ -75,38 +98,77 @@ endpoints:
 
   - method: DELETE
     path: /api/orders.php
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: id, in: query, type: integer, required: true}
 
   - method: GET
     path: /api/ping.php
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: echo, in: query, type: string, required: false}
 
   - method: POST
     path: /api/ping.php
     body: application/x-www-form-urlencoded
+    auth: {required: false, roles: [anonymous]}
     params:
       - {name: echo, in: form, type: string, required: false}
 
   - method: GET
     path: /admin/users.php
+    auth: {required: true, roles: [admin]}
     params:
       - {name: p, in: query, type: integer, required: false}
 
   - method: POST
     path: /admin/users.php
     body: application/x-www-form-urlencoded
+    auth: {required: true, roles: [admin]}
     params:
       - {name: user_id, in: form, type: integer, required: true}
       - {name: role, in: form, type: string, required: true}
       - {name: p, in: query, type: integer, required: false}
 
+  - method: POST
+    path: /admin/delete_user.php
+    body: application/x-www-form-urlencoded
+    auth: {required: true, roles: [admin]}
+    params:
+      - {name: user_id, in: form, type: integer, required: true}
+
+  - method: GET
+    path: /admin/stats.php
+    auth: {required: true, roles: [admin, authenticated]}
+    params: []
+
+  - method: POST
+    path: /account/settings.php
+    body: application/x-www-form-urlencoded
+    auth: {required: true, roles: [admin, authenticated]}
+    params:
+      - {name: theme, in: form, type: string, required: true}
+
+  - method: POST
+    path: /account/password.php
+    body: application/x-www-form-urlencoded
+    auth: {required: true, roles: [admin, authenticated]}
+    params:
+      - {name: password, in: form, type: string, required: true}
+
+  - method: POST
+    path: /account/email.php
+    body: application/x-www-form-urlencoded
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: user_id, in: form, type: integer, required: true}
+      - {name: email, in: form, type: string, required: true}
+
 # PHP files under the web root that are not endpoints, and why (D22, D16).
 not_endpoints:
   - {file: public/pages/home.php, reason: dispatch_target}
-  - {file: public/pages/invoice.php, reason: dispatch_target}
   - {file: public/pages/search.php, reason: dispatch_target}
+  - {file: public/pages/account.php, reason: direct_access_guard}
   - {file: public/partials/header.php, reason: partial}
   - {file: public/partials/footer.php, reason: partial}
   - {file: public/includes/legacy.php, reason: direct_access_guard}
@@ -117,3 +179,24 @@ not_endpoints:
 skipped:
   - public/vendor/acme/widget/src/Widget.php
   - public/node_modules/demo/demo.php
+
+# Seeded access-control issues: the rule must fire on this endpoint.
+vulns:
+  - {rule: BAC-1, endpoint: GET /export.php, why: "login check redirects without exit"}
+  - {rule: BAC-2, endpoint: POST /admin/delete_user.php, why: "DELETE runs before require_admin()"}
+  - {rule: BAC-3, endpoint: POST /account/email.php, why: "UPDATE with no guard; both siblings guarded"}
+  - {rule: BAC-4, endpoint: GET /admin/stats.php, why: "admin page with a login check only"}
+  - {rule: BAC-5, endpoint: GET /pages/invoice.php, why: "guarded only in the front controller"}
+
+# Look-alikes: the rule must not fire on this endpoint.
+safe:
+  - {rule: BAC-1, endpoint: POST /profile.php, why: "require_login() exits"}
+  - {rule: BAC-1, endpoint: GET /admin/users.php, why: "both checks exit"}
+  - {rule: BAC-2, endpoint: POST /admin/users.php, why: "require_admin() runs before the UPDATE"}
+  - {rule: BAC-2, endpoint: POST /account/settings.php, why: "require_login() runs before the UPDATE"}
+  - {rule: BAC-3, endpoint: POST /account/settings.php, why: "has a guard"}
+  - {rule: BAC-3, endpoint: POST /account/password.php, why: "guard through is_logged_in()"}
+  - {rule: BAC-3, endpoint: POST /api/orders.php, why: "no guard, but its sibling has none either"}
+  - {rule: BAC-4, endpoint: GET /admin/users.php, why: "role check present"}
+  - {rule: BAC-4, endpoint: POST /admin/delete_user.php, why: "role check present (late, which is BAC-2)"}
+  - {rule: BAC-5, endpoint: GET /index.php, why: "the front controller itself is not a bypass"}

@@ -23,6 +23,11 @@ function require_admin()
     }
 }
 
+function is_logged_in()
+{
+    return !empty($_SESSION['uid']);
+}
+
 function check_login($user, $pass)
 {
     global $db;

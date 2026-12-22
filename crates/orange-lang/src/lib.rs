@@ -15,7 +15,8 @@
 
 use std::collections::BTreeSet;
 
-use orange_core::ir::{Diagnostic, Route, SourceFile};
+use orange_core::config::Config;
+use orange_core::ir::{CodeModel, Diagnostic, Route, SourceFile};
 
 #[cfg(feature = "php")]
 pub mod php;
@@ -63,6 +64,8 @@ pub struct Project<'a> {
     /// Folder URL paths start from, relative to the scan root, without a
     /// trailing slash; empty when it is the scan root (D19).
     pub web_root: &'a str,
+    /// `orange.toml`, or the default when there is none (D46).
+    pub config: &'a Config,
 }
 
 /// What a pack found.
@@ -74,6 +77,8 @@ pub struct PackOutput {
     /// For every file the pack parsed: its path and, in words, whether it
     /// is an endpoint and why not. Printed by `orange scan --explain`.
     pub explain: Vec<(String, String)>,
+    /// Functions, calls and includes, for `orange graph`.
+    pub code_model: CodeModel,
 }
 
 /// One language or framework that Orange can read.

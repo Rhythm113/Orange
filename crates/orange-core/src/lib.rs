@@ -8,6 +8,7 @@
  * network I/O and knows nothing about tree-sitter.
  */
 
+pub mod config;
 pub mod emit;
 pub mod evidence;
 pub mod ids;
@@ -17,8 +18,9 @@ pub mod plan;
 
 /// Version of the `orange-plan.yaml` schema this build writes (PLAN 6.2).
 /// Part 2 refuses a major version it does not know. 1.1 added
-/// `parameters[].values` and `run.web_root` (D20).
-pub const SCHEMA_VERSION: &str = "1.1";
+/// `parameters[].values` and `run.web_root` (D20); 1.2 added guard
+/// `roles`, `scope` and the `api_key` kind (D43).
+pub const SCHEMA_VERSION: &str = "1.2";
 
 /// Name written into `generator.name`.
 pub const GENERATOR_NAME: &str = "orange";

@@ -3,17 +3,25 @@
  * Author: Rhythm113
  *
  * The analysis stage between the language packs and the outputs (PLAN 4.3,
- * 5). In Phase 1 it turns the packs' routes into plan endpoints: stable
- * ids, unique operation ids, and auth marked unknown because guards are
- * not looked for until Phase 2 (D21). The petgraph code graph, guards and
- * roles arrive in Phase 2, taint and the candidate rules in Phase 3.
+ * 5). From the packs' language-neutral routes it builds the plan
+ * endpoints: stable ids, unique operation ids, roles and effective access
+ * (D44), the access-control candidates BAC-1 to BAC-5 (D47), and the code
+ * graph that `orange graph` dumps (D40). Taint and the other candidate
+ * rules arrive in Phase 3.
  */
+
+mod bac;
+pub mod dump;
+mod roles;
 
 use std::collections::BTreeMap;
 
+use orange_core::config::Config;
 use orange_core::ids;
-use orange_core::ir::{Route, SourceFile};
-use orange_core::plan::{Auth, AuthRequired, DecidedBy, Endpoint, Role, RoleSource};
+use orange_core::ir::{CodeModel, Route, SourceFile};
+use orange_core::plan::{Auth, DecidedBy, Endpoint, Guard, Role};
+
+pub use dump::CodeGraph;
 
 /// Role every request has when it carries no session.
 pub const ROLE_ANONYMOUS: &str = "anonymous";
@@ -21,41 +29,66 @@ pub const ROLE_ANONYMOUS: &str = "anonymous";
 pub const ROLE_AUTHENTICATED: &str = "authenticated";
 
 /// What the graph stage hands to the emitters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Analysis {
     pub roles: Vec<Role>,
     pub endpoints: Vec<Endpoint>,
+    pub graph: CodeGraph,
 }
 
-pub fn analyse(_files: &[SourceFile], routes: &[Route]) -> Analysis {
-    let mut routes: Vec<&Route> = routes.iter().collect();
+pub fn analyse(
+    files: &[SourceFile],
+    routes: &[Route],
+    model: &CodeModel,
+    config: &Config,
+) -> Analysis {
+    let mut routes: Vec<Route> = routes.to_vec();
     routes.sort_by(|a, b| (a.path.as_str(), a.method).cmp(&(b.path.as_str(), b.method)));
+    let roles = roles::Roles::build(&routes, config);
 
     let mut taken: BTreeMap<String, usize> = BTreeMap::new();
-    let endpoints = routes
-        .into_iter()
-        .map(|route| Endpoint {
-            id: ids::endpoint_id(route.method, &route.path),
-            operation_id: unique_operation_id(route, &mut taken),
-            method: route.method,
-            path: route.path.clone(),
-            pack: route.pack.clone(),
-            handler: route.handler.clone(),
-            parameters: route.params.clone(),
-            body: route.body.clone(),
-            auth: Auth {
-                required: AuthRequired::UNKNOWN,
-                roles: Vec::new(),
-                decided_by: DecidedBy::Graph,
-                guards: Vec::new(),
-            },
-            candidates: Vec::new(),
+    let endpoints: Vec<Endpoint> = routes
+        .iter()
+        .map(|route| {
+            let id = ids::endpoint_id(route.method, &route.path);
+            let (required, allowed) = roles.access(&route.guards);
+            Endpoint {
+                candidates: bac::candidates(&id, route, &routes, &roles),
+                id,
+                operation_id: unique_operation_id(route, &mut taken),
+                method: route.method,
+                path: route.path.clone(),
+                pack: route.pack.clone(),
+                handler: route.handler.clone(),
+                parameters: route.params.clone(),
+                body: route.body.clone(),
+                auth: Auth {
+                    required,
+                    roles: allowed,
+                    decided_by: DecidedBy::Graph,
+                    guards: route
+                        .guards
+                        .iter()
+                        .map(|g| Guard {
+                            kind: g.kind,
+                            at: g.at.clone(),
+                            via: g.via.clone(),
+                            enforced: g.enforced,
+                            roles: g.roles.clone(),
+                            scope: Some(g.scope),
+                        })
+                        .collect(),
+                },
+            }
         })
         .collect();
 
+    let plan_roles = roles.plan_roles();
+    let graph = CodeGraph::build(files, model, &routes, &endpoints, &plan_roles);
     Analysis {
-        roles: builtin_roles(),
+        roles: plan_roles,
         endpoints,
+        graph,
     }
 }
 
@@ -84,22 +117,9 @@ fn unique_operation_id(route: &Route, taken: &mut BTreeMap<String, usize>) -> St
     }
 }
 
-/* The two roles that exist in every project (PLAN 5.4 step 1, D15). */
-fn builtin_roles() -> Vec<Role> {
-    [ROLE_ANONYMOUS, ROLE_AUTHENTICATED]
-        .into_iter()
-        .map(|name| Role {
-            name: name.to_string(),
-            source: RoleSource::Builtin,
-            implies: Vec::new(),
-            evidence: Vec::new(),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use orange_core::plan::{Handler, HttpMethod};
+    use orange_core::plan::{AuthRequired, Handler, HttpMethod};
 
     use super::*;
 
@@ -115,12 +135,15 @@ mod tests {
             },
             params: Vec::new(),
             body: None,
+            guards: Vec::new(),
+            sinks: Vec::new(),
+            bypass: None,
         }
     }
 
     #[test]
     fn empty_project_has_builtin_roles_and_no_endpoints() {
-        let analysis = analyse(&[], &[]);
+        let analysis = analyse(&[], &[], &CodeModel::default(), &Config::default());
         let names: Vec<&str> = analysis.roles.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, [ROLE_ANONYMOUS, ROLE_AUTHENTICATED]);
         assert!(analysis.endpoints.is_empty());
@@ -136,6 +159,8 @@ mod tests {
                 route(HttpMethod::Get, "/a_b.php"),
                 route(HttpMethod::Post, "/api/orders.php"),
             ],
+            &CodeModel::default(),
+            &Config::default(),
         );
         let ids: Vec<&str> = analysis
             .endpoints
@@ -156,7 +181,9 @@ mod tests {
             analysis
                 .endpoints
                 .iter()
-                .all(|e| e.auth.required == AuthRequired::UNKNOWN)
+                .all(|e| e.auth.required == AuthRequired::Known(false)
+                    && e.auth.roles == ["anonymous"]),
+            "no guard: public (D44)"
         );
     }
 }
