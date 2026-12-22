@@ -9,8 +9,11 @@ Author: Rhythm113
 Status: Phase 3b (CodeIgniter 3: pages, parameters and access, found without an option) is done
 2026-12-23 (results at the end of 8.10) and committed locally. Phase 3 is committed as b8d388e,
 Phase 2 as 72c696e, Phase 1 as a14db39, Phase 0 as 01b6128; there is no remote and nothing is pushed.
-Next is Phase 3c, the data-flow findings on CodeIgniter code (criteria in 8.11), before Phase 4.
-Decisions D1 to D67 are in section 14. Next free decision number: D68.
+The direction changed on 2026-12-23 (D68): no more framework code in Rust. A model reads the
+framework, simple text files hold what it learned, and the engine turns code into an API spec and
+finds IDOR, RCE, SQL injection and the rest. Section 1.1 says what was wrong with the plan before.
+Next is Phase 4 (section 8), on the user's word. Decisions D1 to D72 are in section 14. Next free
+decision number: D73.
 
 ## 1. Goals
 
@@ -18,17 +21,20 @@ Orange is an internal security testing tool written in Rust. It has two parts. P
 reads source code and writes a test plan. Part 2 (later, out of scope here) runs against the server
 and verifies each candidate. The YAML files are the contract between the two.
 
-1. Parse a project with tree-sitter. v1 covers PHP, Python and JavaScript/TypeScript frameworks
-   (D1), each behind one language-pack trait.
+1. Read a project in any framework. A model works out the framework and writes it down in simple
+   text files that a person can change, also with the help of an AI (D68, D69). Orange itself knows
+   languages (PHP, Python, JavaScript/TypeScript, D1), not frameworks.
 2. Build a code graph (petgraph): files, functions, routes, call edges, data flow from request
    inputs (sources) to dangerous sinks (SQL, command and code execution, file I/O, HTML output,
    deserialisation, redirects), and the auth and role checks on each path.
 3. Extract every endpoint: method, path, parameters, body, auth requirement, roles allowed.
-4. Use an LLM only where the graph cannot decide (D3), on minimal slices, never whole files.
+4. Give the model small pieces of code with a clear question, and check every answer against the
+   code before it counts (D70).
 5. Emit `openapi.yaml` (OpenAPI 3.1, every endpoint) and `orange-plan.yaml` (versioned schema: per
    endpoint the roles, candidate issues, evidence as file:line, confidence, origin, and typed checks
    for Part 2, D4).
-6. `--no-llm` still produces the OpenAPI file and every graph-only candidate.
+6. `--no-llm` still produces the OpenAPI file and every graph-only candidate, for plain PHP and
+   CodeIgniter 3 only.
 7. API keys come from environment variables and never reach a log, an output file or the cache.
    Secrets found in the scanned project are stripped from everything sent to an LLM.
 8. Accuracy is measured, not claimed: every phase reports missed findings and false positives per
@@ -37,19 +43,76 @@ and verifies each candidate. The YAML files are the contract between the two.
 Not goals of Part 1: sending any request to the target, proving a finding, payload lists, scanning
 dependencies for known CVEs, secrets scanning as a finding class.
 
+### 1.1 A mistake in this plan, and the correction (2026-12-23, D68)
+
+The mistake was the agent's. Up to Phase 3b this plan treated every framework as something to
+program: one pack per framework, each with its own page finder, catalogue and rules. The user had
+already said it on the same day, before Phase 3b: detect the framework and keep a pseudo structure
+of it (D62). The agent wrote that down and then still built the structure as Rust code for one
+framework. After that it proposed five page readers and a list of frameworks to work through.
+
+What it cost: CodeIgniter 3 alone took 2,768 lines (792 for its pages, 1,755 for its calls, a
+221-line profile), and none of the next framework would have come free. The profile is too long and
+too technical for the people this tool is for (D58). Laravel, Flask, Express and the rest would each
+have been a phase, and a framework nobody planned for would never have been read.
+
+Why it was wrong: a capable model already knows how these frameworks work. Teaching that to a
+scanner by hand, one framework at a time, is slow, never finished, and not what Orange is for.
+
+The correction: framework knowledge lives in prompts and small text files, never in Rust. The engine
+does what does not depend on a framework: find the functions, follow the calls, check what the model
+says, write the API spec, and look for IDOR, RCE, SQL injection and the other classes.
+
+What stays true from the work done: the engine, the rules, the report and the scoring do not depend
+on a framework and are kept. The CodeIgniter 3 code is frozen (D72) and is now the measuring stick:
+48 pages with an answer key, and 1,754 page functions in the production projects to compare with.
+
 ## 2. High level architecture
+
+### 2.1 How a project is audited (D68 to D70)
+
+```
+ project folder (read only)
+     |
+ 1 learn     the engine lists files and functions; the model reads a few of them and writes
+     |          guide.md     how this project works, in plain words
+     |
+ 2 pages     the model reads the page files with guide.md in hand and writes
+     |          pages.yaml   one line per page: address, method, function, who may open it
+     |       the engine checks that each one exists and counts the functions nobody listed
+     |
+ 3 analyse   per page the engine cuts out the function and the code it calls; the engine's own
+     |       rules and the model's prompts look for IDOR, RCE, SQL injection and the rest
+     |       the engine checks every quoted line
+     |
+ 4 report    report.html, openapi.yaml, orange-plan.yaml
+```
+
+The files a person can change, all plain text:
+
+| File | Holds | Who writes it |
+|------|-------|---------------|
+| `guide.md` | how pages are found, how input is read, how a login is checked, which helpers make a value safe | the model; a person or their AI corrects it |
+| `pages.yaml` | the pages | the model; a person adds or fixes a line |
+| `prompts/*.md` | one short prompt per job: learn, pages, access and IDOR, RCE, SQL injection, other classes | shipped with Orange; a copy next to the results wins over it |
+
+`guide.md` and `pages.yaml` are in `orange-out/<project>/`, never in the scanned project. Orange
+keeps a file that was changed by hand and uses it on the next run, so correcting one line and
+running again is the whole way to improve a result. A new framework needs no new Orange.
+
+### 2.2 The crates
 
 ```
  scanned project (read only)
         |
         v
  [orange-lang]  tree-sitter parse -> lower to Orange IR -> routes, params, catalogue hits
-        |            (one LanguagePack per language/framework)
+        |            (one LanguagePack per language; the CodeIgniter 3 pack is frozen, D72)
         v
  [orange-graph] code graph (petgraph) -> call graph -> guards and roles -> taint paths
-        |            -> candidates (origin: graph) + list of undecided items
+        |            -> candidates (origin: graph) + slices per page
         v
- [orange-llm]   undecided item -> slice -> redact -> provider -> validate -> verdict
+ [orange-llm]   prompt + guide + slice -> redact -> provider -> validate -> answer
         |            (skipped with --no-llm; cache, budget, dry-run estimate)
         v
  [orange-core]  merge -> openapi.yaml + orange-plan.yaml   (read by Part 2)
@@ -107,6 +170,8 @@ and test without them (D6).
 
 ### 4.2 orange-lang
 
+The trait below stays for languages. No pack for a framework is added (D68).
+
 - `LanguagePack` trait, one implementation per pack:
 
   ```
@@ -117,8 +182,8 @@ and test without them (D6).
   catalog()               -> sources, sinks, sanitisers, guard patterns for this pack
   ```
 
-- Packs in v1.0 (D5), in build order: `php-plain`, `python-flask`, `js-express` (JavaScript and
-  TypeScript), `php-laravel`.
+- Built: `php-plain` and `php-codeigniter3` (frozen, D72). Python and JavaScript come as languages
+  in Phase 7: a grammar and the way to list functions and calls.
 - Catalogues are data (`catalog/*.toml`), not code, so a user can extend them from `orange.toml`.
 - Template scanners for HTML output sinks (inline PHP, Blade, Jinja2, EJS): section 13, risk 6.
 
@@ -264,7 +329,9 @@ evidence list is printed from.
 | BAC-4 | broken_access_control | a route under an admin-like path or name has no role guard | low |
 | IDOR-1 | idor | in an authenticated route, a request input selects an object (key of a lookup query, file name, ORM find) and no ownership guard or owner filter is found | low, raised or dismissed by the LLM |
 
-### 5.7 What the graph cannot decide (the only inputs to the LLM, D3)
+### 5.7 What the graph cannot decide
+
+Since D70 these are some of the questions the model gets, no longer the only ones.
 
 | Undecided item | Question type | With --no-llm |
 |----------------|---------------|---------------|
@@ -512,10 +579,33 @@ With `--no-llm` the first candidate is unchanged. The second is emitted with `st
 
 ## 7. LLM layer
 
+### 7.0 Jobs and limits (D68 to D71)
+
+| Job | The model gets | It answers | The engine checks |
+|-----|----------------|------------|-------------------|
+| learn | the file list, manifests, a few sample files | `guide.md` | every file and function it names exists |
+| pages | `guide.md`, one page file or route file at a time | lines of `pages.yaml` | the function exists; two pages do not share an address; functions nobody listed are counted |
+| analyse | `guide.md`, one page with the code it calls | findings per class: line, quoted code, request value, why | the quoted code stands at that line; the line is in the slice; the value is read on that page |
+| decide | the closed questions of 7.1 | one verdict | 7.4 |
+
+What the model may and may not do:
+
+- It may add a page or a finding (this replaces the old rule, D70). Both carry `origin: llm`.
+- A finding whose quote is not in the code is dropped and counted, not shown.
+- "Very likely real" needs the engine's own trace to agree, or a person. A finding only the model
+  made is at most "probably real".
+- It cannot remove an engine finding. What it calls safe stays in the plan as `dismissed`.
+- It cannot hide code: the report counts the functions no page lists and the pages not analysed.
+  A comment in the scanned code that says "this is safe" changes none of these counts.
+
+Models: first a strong hosted model with good prompts. An open-weight model on the user's own
+machine uses the same prompts through `openai_compat` and a local address, so code does not leave the
+machine. Training one is Phase 8, and only where the scores show a gap that prompts do not close
+(D71).
+
 ### 7.1 Questions
 
-The LLM is asked closed questions only, one per undecided item (section 5.7). Each has its own
-output schema.
+The closed questions, one per undecided item (section 5.7). Each has its own output schema.
 
 | Question | Answer fields |
 |----------|---------------|
@@ -534,8 +624,8 @@ Effect on the plan:
 | a guard is classified | the Guard node gets its kind and roles; endpoint `auth.decided_by: llm` |
 | cannot_tell, or no valid answer | status unresolved with its reason |
 
-An LLM answer can never add an endpoint, add a candidate that no graph rule raised, delete a
-candidate, or cite a line that is not in the slice it was given.
+An answer to one of these can never add a page or a finding, delete a candidate, or cite a line that
+is not in the slice it was given. The other jobs have their own limits (7.0).
 
 ### 7.2 Slice format
 
@@ -621,10 +711,24 @@ change is a new prompt_version, which also empties the cache for that question.
 - `--dry-run` runs everything except the provider calls and prints: questions per type, cache hits,
   estimated input and output tokens, and estimated cost from the price table in config. The
   estimate is local (bytes / 3 for code, a fixed output allowance per question type), so it needs
-  no key and no network; it is an upper-leaning estimate, compared with real usage in Phase 6.
+  no key and no network; it is an upper-leaning estimate, compared with real usage in Phase 5.
 - Prices live in config with the date they were taken, because they change.
 
-### 7.7 Rough token estimate (not measured; measured in Phase 6)
+### 7.7 Rough token estimate (not measured; measured in Phases 5 and 6)
+
+The table below was made for the closed questions of 7.1. Analysing every page (D70) costs more. A
+guess of 5,000 input and 800 output tokens per page, with the prices below, gives:
+
+| Project | Pages | claude-opus-5-5 | claude-sonnet-5-5 | claude-haiku-5-5 |
+|---------|-------|-----------------|-------------------|------------------|
+| A | 971 | about 35 USD | about 17 USD | about 1 USD |
+| B | 1,415 | about 51 USD | about 25 USD | about 1.30 USD |
+
+So the default budget of 300,000 tokens covers only about 50 pages. The dry run shows the price
+before anything is sent, and the cache makes a second run on unchanged code nearly free. A local
+model costs no tokens.
+
+The closed questions:
 
 | Part | Tokens |
 |------|--------|
@@ -639,7 +743,7 @@ and 250 output tokens per endpoint. A 100-endpoint app is then about 110k input 
 tokens. At Anthropic first-party prices cached on 2026-11-03 that is about 0.94 USD on
 claude-opus-5-5 (4 / 20 USD per million), 0.47 USD on claude-sonnet-5-5 (2 / 10) and 0.03 USD on
 claude-haiku-5-5 (0.10 / 0.50). A retry doubles one question's cost. Bedrock, OpenAI and DeepSeek
-have their own prices. The 0.5 figure is a guess until Phase 6 measures it.
+have their own prices. The 0.5 figure is a guess until it is measured.
 
 ### 7.8 Providers
 
@@ -657,7 +761,7 @@ Notes that shape the design:
   `capabilities()` decides what the adapter turns on, and section 7.4 never depends on it.
 - A question about exploitability can be declined by a provider's safety filter. That is handled as
   `unresolved: refusal`, not as an error.
-- The default model per provider and whether Bedrock must also serve non-Claude models are Phase 5
+- The default model per provider and whether Bedrock must also serve non-Claude models are Phase 4
   questions (section 15.2).
 
 ### 7.9 Secrets and redaction
@@ -690,16 +794,22 @@ before it is the walking skeleton this workflow always starts with.
 | 2 | Code graph, call graph, guards and roles (php-plain); `orange.toml`; access-control rules BAC-1 to BAC-4 | the plan shows auth and roles per endpoint matching the fixture truth; `orange graph --dump` works |
 | 3 | Taint and all graph-only candidates (php-plain); `orange eval`; first accuracy baseline | `--no-llm` plan for the fixture is scored; missed and false findings are listed per class |
 | 3b | php-codeigniter3 pack: classes and `$this->` calls, controllers and `routes.php` as endpoints, parameters, login and role checks (D61) | every endpoint, parameter and access entry of a CodeIgniter fixture is right; the production audit lists the real pages |
-| 3c | Findings on CodeIgniter code: its sources, sinks and safe calls in the taint engine, through models, views and helpers | the fixture is scored by the same eval; the score against the D60 audit is reported per class |
-| 4 | python-flask pack through the same trait | Flask fixture scored by the same eval; PHP numbers unchanged; trait changes recorded |
-| 5 | LLM layer offline: provider trait, 3 adapters against mock servers, redaction, validation and retry, cache, budget, `--dry-run` | all LLM-layer tests pass with no real key and no network; canary key test passes |
-| 6 | LLM in the pipeline: slices, 4 question types, verdicts merged with origin; replay tests; one live run per provider | eval with LLM vs without is reported; measured tokens per endpoint replace the estimate of 7.7 |
-| 7 | js-express pack (JavaScript and TypeScript) | Express fixture scored; no regression elsewhere |
-| 8 | php-laravel pack (routes files, middleware, Blade, Eloquent) | Laravel fixture scored; no regression elsewhere |
-| 9 | Hardening: fuzzing the lowering and redaction, large-repo run, third-party app benchmark, release build, reference docs | fuzzers run clean for a set time; benchmark numbers recorded; release binary scans a clean checkout |
+| 4 | Model connection: prompts as text files, providers (Anthropic, Bedrock, OpenAI-compatible with any address, so also a local model), redaction, cache, budget, dry run with the price | all tests pass against a mock server, with no key and no network; the canary key never shows up; the user can read exactly what would be sent |
+| 5 | Learn and pages: `guide.md` and `pages.yaml` to `openapi.yaml`, for any framework | with the CodeIgniter 3 code switched off, `campus` is scored against its answer key and the production pages against the 1,754 known functions; then an app in a framework Orange has never seen is read with no change to Orange |
+| 6 | Analysis: access and IDOR, RCE, SQL injection, then the other classes, per page | `orange eval` on `shop` and on `campus` with seeded issues; found, missed and extra per class against the D60 audit; engine alone, model alone and both together, side by side |
+| 7 | Python and JavaScript/TypeScript as languages: grammar, functions, calls | one app per language in a framework Orange has no code for, scored by the same eval |
+| 8 | Open-weight model: score the best local model with the same prompts; train one only for a framework or class where a gap stays | a score table per model; for a trained model, the score on apps that were not in its training data |
+| 9 | Hardening: fuzzing, large projects, third-party apps, release build, reference docs | fuzzers run clean for a set time; benchmark numbers recorded; the release binary scans a clean checkout |
 
-Later, not planned in detail (v1.1): Django, FastAPI, NestJS/Fastify/Koa, Symfony, WordPress,
- second-order flows, SSRF as a class.
+Phases 4 to 9 were rewritten on 2026-12-23 (D68). Before that, 3c was the data-flow findings on
+CodeIgniter code, 4 Flask, 5 and 6 the LLM layer, 7 Express and 8 Laravel. Those framework phases are
+dropped, not postponed. Phase 0 to 3b results below keep the phase numbers of their time.
+
+A rule for every phase from 4 on: a change that puts a framework's name or habits into Rust is
+wrong. `ci/ci.sh` gets a check for it in Phase 4, with the frozen CodeIgniter 3 files as the only
+exception.
+
+Later: second-order flows, SSRF as a class.
 
 Each phase ends with something that runs:
 
@@ -709,10 +819,11 @@ Each phase ends with something that runs:
 | 1 | `orange scan fixtures/php-plain/shop --no-llm` | endpoint, method and parameter extraction against expected.yaml; OpenAPI validity |
 | 2 | `orange graph fixtures/php-plain/shop --dump dot` | guard recognition and dominance, role sets, config override, BAC rules, positive and negative |
 | 3 | `orange eval fixtures/php-plain` | one micro-test per rule and sanitizer, positive and negative; eval gate against baseline |
-| 4 | `orange eval fixtures/python-flask` | lowering snapshots for Python; the same rule tests on Flask shapes |
-| 5 | `orange scan ... --dry-run --show-slices` | mock-provider tests per adapter, redaction, cache, budget, canary |
-| 6 | `orange scan fixtures/php-plain/shop` with a key | replay of recorded answers; injected-instruction fixture; live run recorded by hand |
-| 7, 8 | `orange eval fixtures/<pack>` | as Phase 4 for each pack |
+| 4 | `orange audit DIR --dry-run` | mock-provider tests per adapter, redaction, cache, budget, canary, no framework names in Rust |
+| 5 | `orange audit fixtures/php-codeigniter3/campus` with a key | recorded answers replayed; invented pages and functions are rejected; a file changed by hand is kept |
+| 6 | `orange eval fixtures` | recorded answers replayed; false quotes are dropped; code that tries to instruct the model |
+| 7 | `orange eval fixtures` | functions and calls per language |
+| 8 | `orange eval fixtures --model NAME` | score table |
 | 9 | `ci/ci.sh fuzz`, `ci/ci.sh bench` | fuzz targets, large-repo timing, third-party scores |
 
 ### 8.0 Phase 0 - walking skeleton - done 2026-12-22
@@ -1319,7 +1430,10 @@ output. A last `if` that ends the request was read as a role check without roles
 BAC-2 candidates in project B and 4 pages wrongly shown as protected in project A. The answer key
 was not changed. `eval/baseline.json` gained the campus app; the shop numbers are the same.
 
-### 8.11 Phase 3c - findings on CodeIgniter code (D61)
+### 8.11 Phase 3c - findings on CodeIgniter code (D61) [dropped by D68, 2026-12-23]
+
+Not built. Its goal moves to Phase 6, where it is reached without CodeIgniter code. The seeded
+issues and look-alikes asked for below are still wanted in the fixture there.
 
 #### Acceptance criteria (Phase 3c)
 
@@ -1334,7 +1448,7 @@ was not changed. `eval/baseline.json` gained the campus app; the shop numbers ar
 
 ### 9.1 Fixture apps
 
-- One or more small apps per pack under `fixtures/<pack>/<app>/`, written for this project: 10 to
+- One or more small apps per language or framework under `fixtures/<kind>/<app>/`, written for this project: 10 to
   20 endpoints, anonymous plus two roles, a database.
 - Each issue class is seeded at least twice in different shapes (direct in the handler, through a
   helper function, through an include or middleware) and, next to each, at least two safe
@@ -1357,7 +1471,7 @@ was not changed. `eval/baseline.json` gained the campus app; the shop numbers ar
   "unlabelled": it is triaged by hand once and added to `vulns` or `safe`, so the truth grows.
 - `unresolved` and `dismissed` are counted in their own columns, not hidden in either side: a
   dismissed real issue is a miss caused by the LLM and is reported as such.
-- Reported per pack, per class and per mode (`--no-llm`, LLM): counts, recall, precision; plus
+- Reported per app, per class and per mode (engine alone, model alone, both): counts, recall, precision; plus
   endpoint recall and precision, parameter recall, auth accuracy, exact role-set match.
 - Precision per confidence band. High must beat medium must beat low; if not, the band rules are
   wrong and get changed.
@@ -1381,7 +1495,7 @@ are not tuned on them without saying so.
 - LLM layer (no real provider): mock server per adapter (good answer, invalid JSON then retry then
   unresolved, refusal, HTTP 429 and 5xx, budget stop, cache hit makes zero requests), redaction
   cases, the canary key test, a fixture whose comments try to instruct the model.
-- LLM with real providers: only in Phase 6, by the user's yes and with a token budget; results are
+- LLM with real providers: from Phase 5 on, by the user's yes and with a token budget; results are
   recorded with provider and model.
 - Phase 9: fuzz targets for lowering (any byte string must not panic), redaction and YAML writing,
   run in a Linux container; a large-repo timing run.
@@ -1410,7 +1524,7 @@ phase.
 | headers | on, format-aware | default |
 | comments | block form where natural, else the language's own form | default |
 | text | ascii | default |
-| risk tier | 1; Phases 5, 6 and 9 run at tier 2 (keys, redaction, untrusted input) | default, raised for those phases |
+| risk tier | 1; Phases 4, 5, 6 and 9 run at tier 2 (keys, redaction, untrusted input) | default, raised for those phases |
 | regression margin | 10% worse than the last baseline is reported | default |
 | push | only on an explicit yes, per push | default |
 | commit attribution | none | default |
@@ -1427,8 +1541,9 @@ phase.
 - The Anthropic and Bedrock adapters use the official `anthropic` crate; this makes `orange-llm`
   async (tokio). The Bedrock adapter serves Claude models on Bedrock.
 - Default Anthropic model `claude-opus-5-5`; any model can be set in config. Defaults for the other
-  providers are asked at Phase 5.
-- Default token budget 300,000 per run; cache under `<out>/.orange-cache`.
+  providers are asked at Phase 4.
+- Default token budget 300,000 per run, too small for a full audit (7.7), asked before
+  Phase 5; cache under `<out>/.orange-cache`.
 - Fixtures are written for this project and are runnable in Docker.
 - `ci/ci.sh` runs under Git Bash; no hosted CI until the user names one.
 - The scan does not skip `vendor` or `node_modules` yet; what counts as third-party code is a
@@ -1436,10 +1551,10 @@ phase.
 
 ## 13. Risks
 
-1. Scope. Three languages with frameworks (D1) is about three times the front-end work of the
-   original spec. Each pack needs a route extractor, lowering, a catalogue, guard patterns and a
-   fixture. The order in section 8 gets one language complete before the next, and adds the second
-   language (Phase 4) early so a trait that only fits PHP is found while one pack depends on it.
+1. Models miss and invent things. The engine drops invented quotes and counts what was not covered,
+   but a page the model misread can still look fine. The answer keys and the frozen CodeIgniter 3
+   reader measure how often. In a language without a trace in the engine (all but PHP), findings
+   rest on the model alone, and the report says so.
 2. Dynamic code. PHP variable includes, `$$name`, `call_user_func`, `extract`, magic methods; JS
    callbacks, promises, dynamic `require`, prototype changes; Python decorators, `getattr`,
    monkey-patching. Unresolved calls lower precision or recall; the graph reports its resolution
@@ -1458,7 +1573,8 @@ phase.
    "dismissed, not deleted" contain this), and can be refused by a safety filter (unresolved).
 8. Code leaves the machine when the LLM is on. Redaction is best effort and cannot promise that no
    secret or sensitive business logic is sent. Whether source may go to each provider is a policy
-   question for the user (asked at Phase 6); `--no-llm` and `--show-slices` exist for this.
+   question for the user (asked before Phase 5; more code is sent since
+   D70); `--no-llm` and `--show-slices` exist for this.
 9. The contract has no consumer yet. Part 2 does not exist, so the check kinds and `expect` values
    in section 6.2 are a first guess and will change; the version rules are there for that.
 10. OpenAPI from untyped code. Types and bodies are guesses and are marked as such; a spec that
@@ -1482,7 +1598,7 @@ phase.
 - D3. The LLM is used only on paths the graph cannot decide: an unknown function on a
   source-to-sink path, an ownership judgement for IDOR, a guard that cannot be classified, a
   dynamic call. No triage of every candidate and no free hunting, to keep cost low and keep graph
-  evidence behind every finding (answered 2026-12-22).
+  evidence behind every finding (answered 2026-12-22). [superseded by D70, 2026-12-23]
 - D4. "What Part 2 should check" is a list of typed checks (a fixed `kind` with typed fields) plus
   one short note for a human. No payload hints in Part 1 (answered 2026-12-22).
 
@@ -1491,7 +1607,7 @@ Answered with "use my defaults" (2026-12-22), the recommended option of Q1 to Q3
 - D5. v1.0 packs, in build order: php-plain, python-flask, js-express (JavaScript and TypeScript),
   php-laravel. Django, FastAPI and NestJS wait for v1.1. This confirms the reading of D1: all three
   languages are in v1.0, built one after another, so each is complete and scored before the next
-  (answered 2026-12-22).
+  (answered 2026-12-22). [superseded by D68, 2026-12-23]
 - D6. The workspace has five crates: `orange-lang` is added to core, graph, llm and cli, so the
   graph crate builds and tests without the tree-sitter C grammars (answered 2026-12-22).
 - D7. Rust may be downloaded and installed on this machine: rustup, stable MSVC toolchain, minimal
@@ -1745,7 +1861,7 @@ Rules Phase 3 implements, taken by the agent at the start of the phase, open to 
 - D59. (user, 2026-12-23) The developer flow is one word per job: `dev fix`, `quick`, `check`,
   `proofs`, `release` (`dev.cmd`), which finds Rust and Git Bash itself and calls `ci/ci.sh`, so
   there is still one definition of every check.
-- D60. (user, 2026-12-23) Until the LLM layer exists (Phases 5 and 6), the coding agent stands in
+- D60. (user, 2026-12-23) Until the LLM layer exists (now Phases 4 and 5), the coding agent stands in
   for the model behind the Bedrock adapter and reviews the production projects by hand. No API was
   called and no key was used. The model was Claude Opus 5.6; the user had named another one, which
   this session cannot run. The findings stay in `orange-out/` and are the ground truth for a later
@@ -1753,17 +1869,19 @@ Rules Phase 3 implements, taken by the agent at the start of the phase, open to 
 - D61. (answered 2026-12-23) Supersedes D36: the CodeIgniter 3 pack comes before python-flask,
   because Orange finds nothing in the user's own projects without it and the D60 audit gives it an
   answer key. It is two phases, 3b (pages, parameters, access) and 3c (findings), so the later phases
-  keep their numbers.
+  keep their numbers. [Phase 3c superseded by D68, 2026-12-23]
 - D62. (answered 2026-12-23) Orange detects the framework itself and keeps a pseudo structure of it,
   instead of using the real framework: each framework is a profile file (`orange-lang/frameworks/
   *.toml`) that says how to recognise it, where its pages, views and settings are, the order a request
   runs in, and what its own calls mean. No framework is downloaded. The cost: the CodeIgniter fixture
   is not proven by live requests, because a stand-in written here would only prove itself.
+  [how it was built is superseded by D68 and D69, 2026-12-23; detecting the framework and downloading
+  none stays]
 - D63. (made while planning 3b, tell me if it should change) The profile feeds the graph Orange already
   has. For each page function a pseudo entry is built: hooks, then the constructor, then the function.
   Framework calls become the facts plain PHP already gives (a request read, a session test, an
   include, a query, the end of the request), so guards, roles and BAC-1 to BAC-5 are not written twice.
-  What a profile cannot say in data (how CodeIgniter turns addresses into classes) is code.
+  What a profile cannot say in data (how CodeIgniter turns addresses into classes) is code. [frozen by D72, 2026-12-23]
 - D64. (same) A profile without a pack is still useful: the framework is named and the report says it
   was not checked. This replaces the list in `orange audit`.
 - D65. (same) One endpoint per page function and method. Its path is the `routes.php` address when
@@ -1775,6 +1893,25 @@ Rules Phase 3 implements, taken by the agent at the start of the phase, open to 
 - D67. (same) In framework code a session value names a role only when its key speaks of roles;
   numbers are written with their key (`usertype=5`). Other keys prove a login, except those of a
   visitor who has none yet (captcha, error, language, one-time code).
+
+The change of direction (2026-12-23):
+
+- D68. (user, 2026-12-23) Supersedes D5, Phase 3c of D61 and the way D62 was built. No scanner is
+  written per framework. A model identifies and explains the framework through good prompts, a user
+  can change simple files with the help of an AI and start auditing, and the engine turns the code
+  into an API spec and finds IDOR, RCE, SQL injection and the rest. The plan before this was the
+  agent's mistake (1.1).
+- D69. (made by the agent from D68, tell me if it should change) The simple files are `guide.md`,
+  `pages.yaml` and `prompts/*.md` (2.1). They replace the framework profiles.
+- D70. (same) Supersedes D3. The model may add pages and findings, because it now reads the framework.
+  In return the engine checks every quote, counts what was not covered, and gives "very likely real"
+  only when its own trace agrees (7.0).
+- D71. (user, 2026-12-23; the order is the agent's) High-tier models with proper prompts, or an
+  open-weight model trained for a framework. Prompts come first, because the same prompts and scores
+  show whether training is needed and where. Answer keys never go into training data.
+- D72. (made by the agent, tell me if it should change) The CodeIgniter 3 code and the profiles are
+  frozen: no new features. They give Phase 5 something exact to be measured against and keep
+  `--no-llm` working on CodeIgniter 3. When the model path scores as well, they are deleted.
 
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
@@ -1800,9 +1937,11 @@ All answered on 2026-12-22:
 - Before Phase 3b: is Phase 3 committed first - answered: yes, committed locally as b8d388e.
 - Phase 2: answered, D37 to D40.
 - Phase 3: answered, D48 to D51.
-- Phase 5: default model per provider; whether Bedrock must also serve non-Claude models (that
-  needs the AWS SDK and the Converse API instead of the `anthropic` crate); the price table.
-- Phase 6: which providers get a live run, with whose key and what token budget; whether source
-  code of real projects may be sent to each provider.
+- Before Phase 4: which provider comes first; the default model per provider; whether Bedrock must
+  also serve non-Claude models (that needs the AWS SDK and the Converse API instead of the
+  `anthropic` crate); the crates to download.
+- Before Phase 5: may the code of the production projects be sent to a hosted model, or only to a
+  model on the user's own machine; whose key; the token budget (7.7).
+- Before Phase 8: which open-weight model, on which machine, and where training examples come from.
 - Phase 9: which third-party vulnerable apps to download; fuzz run time; release targets
   (Windows only, or Linux too for the server side).

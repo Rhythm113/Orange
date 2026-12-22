@@ -54,12 +54,14 @@ users' records (IDOR) and broken access checks. On the test shop it finds all
 23 seeded problems and flags none of the 30 safe look-alikes, and each of the
 23 was confirmed with a live request in Docker.
 
-Orange recognises the framework of a project by itself. For CodeIgniter 3 it
-finds every page with its address, parameters and login and role checks, and
-the broken access checks; the other problems are not looked for there yet, and
-the report says so. CodeIgniter 4, Laravel, Symfony, WordPress and Django are
-recognised but not read yet. Each framework is described by one small file in
-`crates/orange-lang/frameworks/`. The full plan, decisions and
+For CodeIgniter 3, Orange also finds every page with its address, parameters
+and login and role checks, and the broken access checks; the other problems are
+not looked for there yet, and the report says so. Other frameworks are only
+named.
+
+Next, a language model will read the framework of a project and write down what
+it learned in simple text files that you can change, so a new framework needs no
+new version of Orange. The full plan, decisions and
 results are in [docs/PLAN.md](docs/PLAN.md).
 
 ## For developers
@@ -108,11 +110,10 @@ roles = ["staff"]
 
 ## Known limits today
 
-- Plain PHP and CodeIgniter 3 only. Other frameworks, Python and JavaScript
-  come in later phases; on such an app Orange finds only the standalone PHP
+- Plain PHP and CodeIgniter 3 only, until the model step exists; on another app Orange finds only the standalone PHP
   files, and the report says so.
 - CodeIgniter 3: SQL injection, command execution, script injection and the
-  other data-flow problems are not looked for yet (Phase 3c). When a settings
+  other data-flow problems are not looked for yet (Phase 6). When a settings
   file is missing from the copy, a warning says what Orange assumed.
 - Guards are read from session checks, credential checks, functions and
   includes. A check Orange cannot read gives `auth.required: unknown`; name it
@@ -132,7 +133,7 @@ roles = ["staff"]
 | `crates/orange-core` | plan and OpenAPI types, ids, YAML writer |
 | `crates/orange-lang` | language packs behind one trait (tree-sitter) |
 | `crates/orange-graph` | code graph, access rules and findings |
-| `crates/orange-llm` | LLM layer (from Phase 5) |
+| `crates/orange-llm` | LLM layer (from Phase 4) |
 | `crates/orange-cli` | the `orange` command |
 | `schemas/` | JSON Schema of the plan, vendored OpenAPI 3.1 schema |
 | `fixtures/` | projects the tests scan |
