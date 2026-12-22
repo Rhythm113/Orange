@@ -7,14 +7,15 @@
 Author: Rhythm113
 
 Status: Phase 3b (CodeIgniter 3: pages, parameters and access, found without an option) is done
-2026-12-23 (results at the end of 8.10) and committed locally. Phase 3 is committed as b8d388e,
-Phase 2 as 72c696e, Phase 1 as a14db39, Phase 0 as 01b6128; there is no remote and nothing is pushed.
+2026-12-23 (results at the end of 8.10) and committed locally. Phase 3 is committed as 4e61789,
+Phase 2 as 5a14226, Phase 1 as 65611ac, Phase 0 as 7dcd2d6; D83 says where the repository
+is and why these ids changed.
 The direction changed on 2026-12-23 (D68): no more framework code in Rust. A model reads the
 framework, simple text files hold what it learned, and the engine turns code into an API spec and
 finds IDOR, RCE, SQL injection and the rest. Section 1.1 says what was wrong with the plan before.
 Phase 4 (model connection, Bedrock first) is done 2026-12-23 and committed locally; criteria and results
 are in 8.12. It was tested against a stand-in server only, never against a real model. Phase 5 waits
-for the user. Decisions D1 to D82 are in section 14. Next free decision number: D83.
+for the user. Decisions D1 to D83 are in section 14. Next free decision number: D84.
 
 ## 1. Goals
 
@@ -992,7 +993,7 @@ D11 to D15 in section 14, taken by the agent; the user can overturn any of them.
 
 #### Left open
 
-- Committed locally on the user's word (01b6128, 36 files, secret scan clean). There is no remote;
+- Committed locally on the user's word (7dcd2d6, 36 files, secret scan clean). There is no remote;
   a push waits for a repository to push to and the user's yes.
 - `docs/PLAN-SCHEMA.md` and the test that compares it with the types (section 9.3) are not written;
   proposed for Phase 2, when the roles and guards are final.
@@ -1275,7 +1276,7 @@ None beyond D41 to D47, which were written before the code.
 
 #### Left open
 
-- Committed locally as 72c696e.
+- Committed locally as 5a14226.
 - The `$_SESSION` ownership guard and IDOR-1 (Phase 3).
 - Code reached only through class methods is still not followed (D24), so guards in a
   `$auth->check()` style are not seen; this matters for the CodeIgniter projects.
@@ -2027,6 +2028,13 @@ Phase 4 (2026-12-23):
   seeded problems. Before a model is scored on them, those comments must be taken out of what it
   sees; otherwise the score measures reading comments.
 
+Repository (2026-12-23):
+
+- D83. (user, 2026-12-23) The repository is pushed to https://github.com/Rhythm113/Orange.git. That
+  repository uses SHA-256 ids, so the local history was converted from SHA-1 and put on top of the
+  commit there that holds the LICENSE file. Contents, authors, dates and messages are the same; every
+  id is new. Two old commit messages still name old ids: 01b6128 is now 7dcd2d6, a14db39 is 65611ac.
+
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
 
@@ -2048,7 +2056,7 @@ All answered on 2026-12-22:
   the D60 audit and answered the other way, D61.
 - Before Phase 3b: may the fixture use the official CodeIgniter 3.1.13 release for live proofs -
   answered, D62: no, detect the framework and keep a pseudo structure of it.
-- Before Phase 3b: is Phase 3 committed first - answered: yes, committed locally as b8d388e.
+- Before Phase 3b: is Phase 3 committed first - answered: yes, committed locally as 4e61789.
 - Phase 2: answered, D37 to D40.
 - Phase 3: answered, D48 to D51.
 - Before Phase 4: which provider comes first - answered, D73 to D76. It asked: the default model per provider; whether Bedrock must
