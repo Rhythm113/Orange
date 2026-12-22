@@ -11,11 +11,16 @@
 
 mod catalogue;
 mod facts;
+mod mvc;
 mod routes;
 
 pub use routes::{FileRole, NotEndpoint};
 
+use std::collections::BTreeSet;
+
 use orange_core::ir::{Diagnostic, SourceFile};
+
+use facts::{FileFacts, FwCx};
 
 use crate::{LangError, LanguagePack, PackOutput, ParsedFile, Project, parse_with};
 
@@ -39,7 +44,7 @@ impl PhpPlain {
                             "syntax error, the file was read in part",
                         ));
                     }
-                    all_facts.push(facts::lower(&file.path, &file.source, &parsed.tree));
+                    all_facts.push(facts::lower(&file.path, &file.source, &parsed.tree, None));
                     output.files.push(SourceFile {
                         path: file.path.clone(),
                         pack: self.name().to_string(),
@@ -64,6 +69,118 @@ impl PhpPlain {
         output.diagnostics.sort();
         output.diagnostics.dedup();
         (output, roles)
+    }
+}
+
+/// CodeIgniter 3, read through its profile (D62, D63).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PhpCodeIgniter;
+
+impl LanguagePack for PhpCodeIgniter {
+    fn name(&self) -> &'static str {
+        "php-codeigniter3"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        PhpPlain.extensions()
+    }
+
+    fn is_framework(&self) -> bool {
+        true
+    }
+
+    fn uses_web_root(&self) -> bool {
+        true
+    }
+
+    fn parse(&self, source: &[u8]) -> Result<ParsedFile, LangError> {
+        PhpPlain.parse(source)
+    }
+
+    fn analyse(&self, project: &Project<'_>) -> PackOutput {
+        let mut output = PackOutput::default();
+        let Some(app) = project.app else {
+            return output;
+        };
+        let mut parsed = Vec::new();
+        for file in project.files {
+            match self.parse(&file.source) {
+                Ok(result) => {
+                    if let Some(line) = result.error_line {
+                        output.diagnostics.push(Diagnostic::warning(
+                            format!("{}:{line}", file.path),
+                            "syntax error, the file was read in part",
+                        ));
+                    }
+                    output.files.push(SourceFile {
+                        path: file.path.clone(),
+                        pack: self.name().to_string(),
+                        error_line: result.error_line,
+                    });
+                    parsed.push((file, result.tree));
+                }
+                Err(error) => output.diagnostics.push(Diagnostic::warning(
+                    file.path.clone(),
+                    format!("skipped: {error}"),
+                )),
+            }
+        }
+
+        let fw = FwCx {
+            app,
+            address: address_of(app.base, project.web_root),
+            rest_classes: rest_classes(&parsed, &app.profile.rest.base),
+        };
+        let mut facts: Vec<FileFacts> = parsed
+            .iter()
+            .map(|(file, tree)| facts::lower(&file.path, &file.source, tree, Some(&fw)))
+            .collect();
+        drop(parsed);
+        let built = routes::build_app(&mut facts, project, &fw);
+        output.explain = built.explain;
+        output.routes = built.routes;
+        output.code_model = built.code_model;
+        output.diagnostics.extend(built.diagnostics);
+        output.diagnostics.sort();
+        output.diagnostics.dedup();
+        output
+    }
+}
+
+/// What an app folder adds to its addresses: `/shop` for an app in
+/// `shop/`, nothing for one at the web root.
+fn address_of(base: &str, web_root: &str) -> String {
+    let below = if web_root.is_empty() {
+        base
+    } else {
+        base.strip_prefix(web_root).unwrap_or(base)
+    };
+    match below.trim_matches('/') {
+        "" => String::new(),
+        dir => format!("/{dir}"),
+    }
+}
+
+/// Classes that extend a REST base class, directly or not.
+fn rest_classes(
+    parsed: &[(&crate::ProjectFile, tree_sitter::Tree)],
+    base: &[String],
+) -> BTreeSet<String> {
+    let heads: Vec<(String, String)> = parsed
+        .iter()
+        .flat_map(|(file, tree)| facts::class_heads(&file.source, tree))
+        .collect();
+    let mut out: BTreeSet<String> = base.iter().cloned().collect();
+    loop {
+        let before = out.len();
+        for (class, parent) in &heads {
+            if out.contains(parent) {
+                out.insert(class.clone());
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
     }
 }
 
@@ -218,6 +335,7 @@ mod tests {
             all_paths: &all_paths,
             web_root: "",
             config,
+            app: None,
         };
         PhpPlain.analyse_with_roles(&project)
     }

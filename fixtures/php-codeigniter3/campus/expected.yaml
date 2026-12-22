@@ -1,0 +1,187 @@
+# Orange fixture php-codeigniter3/campus - ground truth (PLAN 8.10)
+# Author: Rhythm113
+#
+# The endpoints, parameters, access and seeded access-control issues a
+# careful reader finds in this code. Paths follow D65, methods D23, auth
+# and roles D42 and D44. "vulns" are the seeded issues (rule must fire),
+# "safe" their look-alikes (rule must not fire).
+#
+# Written by hand before the analysis it checks. When the analysis and this
+# file disagree, the analysis is checked against the code first; this file
+# changes only when it is the one that is wrong, and the change is listed
+# in the phase results.
+
+# Every file under application/ (48) and legacy/ (2). index.php is the
+# framework's own front controller.
+files_scanned: 50
+
+endpoints:
+  # Welcome: only index() is a page; it is the default controller.
+  - {method: GET, path: /, auth: {required: false, roles: [anonymous]}, params: [{name: banner_hidden, in: query, type: string, required: false}]}
+
+  # Auth
+  - {method: GET, path: /login, auth: {required: false, roles: [anonymous]}, params: [{name: next, in: query, type: string, required: false}]}
+  - method: POST
+    path: /login
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: next, in: query, type: string, required: false}
+      - {name: email, in: form, type: string, required: true}
+      - {name: password, in: form, type: string, required: true}
+      - {name: remember, in: form, type: string, required: false}
+  - {method: GET, path: /auth/logout, auth: {required: false, roles: [anonymous]}, params: []}
+
+  # Courses: the footer partial, two views deep, reads a cookie.
+  - method: GET
+    path: /courses
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: q, in: query, type: string, required: false}
+      - {name: page, in: query, type: integer, required: false}
+      - {name: theme, in: cookie, type: string, required: false}
+  - {method: GET, path: "/course/{id}", auth: {required: false, roles: [anonymous]}, params: [{name: id, in: path, type: integer, required: true}]}
+  - method: GET
+    path: "/archive/{term}/{year}"
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: term, in: path, type: string, required: true}
+      - {name: year, in: path, type: integer, required: true}
+      - {name: theme, in: cookie, type: string, required: false}
+  - method: POST
+    path: "/courses/rate/{id}"
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: id, in: path, type: string, required: true}
+      - {name: stars, in: form, type: integer, required: false}
+  - {method: GET, path: /courses/find, auth: {required: false, roles: [anonymous]}, params: [{name: term, in: query, type: string, required: false}]}
+  - {method: POST, path: /courses/find, auth: {required: false, roles: [anonymous]}, params: [{name: term, in: form, type: string, required: false}]}
+
+  # Profile: the login check is in the base controller; whoami() is inherited.
+  - {method: GET, path: /profile, auth: {required: true, roles: [admin, authenticated, staff]}, params: []}
+  - {method: GET, path: /profile/whoami, auth: {required: true, roles: [admin, authenticated, staff]}, params: []}
+  - {method: GET, path: /profile/update, auth: {required: true, roles: [admin, authenticated, staff]}, params: []}
+  - method: POST
+    path: /profile/update
+    auth: {required: true, roles: [admin, authenticated, staff]}
+    params:
+      - {name: name, in: form, type: string, required: false}
+      - {name: phone, in: form, type: string, required: false}
+  - {method: GET, path: /profile/photo, auth: {required: true, roles: [admin, authenticated, staff]}, params: []}
+  - {method: POST, path: /profile/photo, auth: {required: true, roles: [admin, authenticated, staff]}, params: [{name: avatar, in: file, type: string, required: false}]}
+
+  # Grades: the check is a library call in the constructor; the form is
+  # read in the model.
+  - {method: GET, path: /grades, auth: {required: true, roles: [admin, authenticated, staff]}, params: [{name: term, in: query, type: string, required: false}]}
+  - method: POST
+    path: "/grade/{id}"
+    auth: {required: true, roles: [admin, authenticated, staff]}
+    params:
+      - {name: id, in: path, type: integer, required: true}
+      - {name: mark, in: form, type: string, required: false}
+      - {name: comment, in: form, type: string, required: false}
+  - {method: GET, path: "/grades/remove/{id}", auth: {required: true, roles: [admin, authenticated, staff]}, params: [{name: id, in: path, type: string, required: true}]}
+
+  # Notices: a helper function is the role check.
+  - {method: GET, path: /notices, auth: {required: true, roles: [staff]}, params: []}
+  - {method: GET, path: /notices/publish, auth: {required: true, roles: [staff]}, params: []}
+  - {method: POST, path: /notices/publish, auth: {required: true, roles: [staff]}, params: [{name: title, in: form, type: string, required: false}]}
+  - {method: GET, path: "/notices/delete/{id}", auth: {required: false, roles: [anonymous]}, params: [{name: id, in: path, type: string, required: true}]}
+
+  # Feedback: a public form.
+  - {method: GET, path: /feedback, auth: {required: false, roles: [anonymous]}, params: []}
+  - method: GET
+    path: /feedback/send
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: X-Client, in: header, type: string, required: false}
+      - {name: lang, in: cookie, type: string, required: false}
+  - method: POST
+    path: /feedback/send
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: X-Client, in: header, type: string, required: false}
+      - {name: text, in: form, type: string, required: false}
+      - {name: lang, in: cookie, type: string, required: false}
+  - {method: GET, path: "/feedback/show/{segment3}", auth: {required: false, roles: [anonymous]}, params: [{name: segment3, in: path, type: integer, required: true}]}
+
+  # Reports: the check does not end the request, so it protects nothing.
+  - {method: GET, path: /reports, auth: {required: false, roles: [anonymous]}, params: []}
+
+  - {method: GET, path: "/billing/refund/{id}", auth: {required: true, roles: [admin]}, params: [{name: id, in: path, type: string, required: true}]}
+  - {method: GET, path: "/billing/pay/{id}", auth: {required: true, roles: [admin, authenticated, staff]}, params: [{name: id, in: path, type: string, required: true}]}
+
+  # One hook is in force and names finance; the other is commented out.
+  - {method: GET, path: /finance, auth: {required: true, roles: [admin, authenticated, staff]}, params: []}
+  - {method: GET, path: /payroll, auth: {required: false, roles: [anonymous]}, params: []}
+
+  # Loans: if/else, a role chain, an early return.
+  - {method: GET, path: /loans, auth: {required: true, roles: [admin, authenticated, staff]}, params: [{name: sort, in: query, type: string, required: false}]}
+  - {method: GET, path: /loans/desk, auth: {required: true, roles: [admin, staff]}, params: []}
+  - {method: GET, path: "/loans/renew/{id}", auth: {required: true, roles: [admin, authenticated, staff]}, params: [{name: id, in: path, type: string, required: true}]}
+
+  # Pages: _remap() is the only function CodeIgniter calls.
+  - {method: GET, path: "/pages/{slug}", auth: {required: false, roles: [anonymous]}, params: [{name: slug, in: path, type: string, required: true}]}
+
+  # admin/
+  - {method: GET, path: /admin/users, auth: {required: true, roles: [admin, staff]}, params: [{name: filter, in: query, type: string, required: false}]}
+  - {method: GET, path: /admin/users/whoami, auth: {required: true, roles: [admin, staff]}, params: []}
+  - {method: GET, path: "/admin/users/delete/{id}", auth: {required: true, roles: [admin]}, params: [{name: id, in: path, type: string, required: true}]}
+  - {method: GET, path: /admin/logs, auth: {required: true, roles: [admin, authenticated, staff]}, params: [{name: day, in: query, type: string, required: false}]}
+  - {method: GET, path: /admin/logs/whoami, auth: {required: true, roles: [admin, authenticated, staff]}, params: []}
+  - {method: GET, path: /admin/setup, auth: {required: false, roles: [anonymous]}, params: []}
+  - {method: GET, path: /admin/setup/whoami, auth: {required: false, roles: [anonymous]}, params: []}
+
+  # api/: config/rest.php asks every REST page for a key.
+  - method: GET
+    path: "/api/students/{id}"
+    auth: {required: true, roles: ["api_key:X-API-KEY"]}
+    params:
+      - {name: id, in: path, type: string, required: true}
+      - {name: fields, in: query, type: string, required: false}
+  - method: POST
+    path: /api/students
+    auth: {required: true, roles: ["api_key:X-API-KEY"]}
+    params:
+      - {name: name, in: form, type: string, required: false}
+      - {name: email, in: form, type: string, required: false}
+  - {method: GET, path: "/api/students/marks/{id}", auth: {required: true, roles: ["api_key:X-API-KEY"]}, params: [{name: id, in: path, type: string, required: true}]}
+
+  # legacy/: plain PHP beside the framework, read by the php-plain pack.
+  - method: GET
+    path: /legacy/index.php
+    auth: {required: true, roles: [admin, authenticated, staff]}
+    params:
+      - {name: page, in: query, type: string, required: false, values: [summary]}
+      - {name: year, in: query, type: integer, required: false}
+  - {method: GET, path: /legacy/pages/summary.php, auth: {required: false, roles: [anonymous]}, params: [{name: year, in: query, type: integer, required: false}]}
+
+# Functions and files that must not become endpoints.
+not_endpoints:
+  - {handler: "Welcome::_banner", why: "hidden: the name starts with _"}
+  - {handler: "Welcome::text", why: private}
+  - {handler: "Welcome::reset_cache", why: protected}
+  - {handler: "Courses::wipe", why: "a backup copy: class and file name differ"}
+  - {handler: "Pages::hidden", why: "_remap() takes every address"}
+  - {handler: "Portal_gate::check", why: "a hook"}
+  - {handler: "Gate::require_login", why: "a library"}
+
+vulns:
+  - {rule: BAC-1, endpoint: GET /reports, why: "header() without exit in the constructor"}
+  - {rule: BAC-2, endpoint: "GET /billing/refund/{id}", why: "update before the role check"}
+  - {rule: BAC-3, endpoint: "GET /notices/delete/{id}", why: "the only page of its controller without a check"}
+  - {rule: BAC-4, endpoint: GET /admin/logs, why: "login only"}
+  - {rule: BAC-4, endpoint: GET /admin/logs/whoami, why: "login only, inherited page"}
+  - {rule: BAC-4, endpoint: GET /admin/setup, why: "the constructor never calls the parent"}
+  - {rule: BAC-4, endpoint: GET /admin/setup/whoami, why: "same constructor, inherited page"}
+  - {rule: BAC-5, endpoint: GET /legacy/pages/summary.php, why: "the front controller's check is skipped"}
+
+safe:
+  - {rule: BAC-1, endpoint: GET /profile, why: "redirect() ends the request"}
+  - {rule: BAC-1, endpoint: "GET /loans/renew/{id}", why: "return ends the page function"}
+  - {rule: BAC-2, endpoint: "GET /billing/pay/{id}", why: "the check comes first"}
+  - {rule: BAC-2, endpoint: "GET /loans/renew/{id}", why: "the early return comes first"}
+  - {rule: BAC-3, endpoint: GET /feedback/send, why: "its neighbours are public too"}
+  - {rule: BAC-3, endpoint: POST /feedback/send, why: "its neighbours are public too"}
+  - {rule: BAC-4, endpoint: GET /admin/users, why: "the base controller checks the role"}
+  - {rule: BAC-4, endpoint: "GET /admin/users/delete/{id}", why: "must_be_admin()"}
+  - {rule: BAC-5, endpoint: GET /legacy/index.php, why: "the front controller checks the login"}

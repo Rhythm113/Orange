@@ -9,8 +9,8 @@
  * A pack gets the whole project at once, because routes depend on more
  * than one file: includes, functions defined elsewhere, a .htaccess two
  * folders up. It returns the files it parsed, the routes it found and
- * messages about the code. Catalogues of sources and sinks join the trait
- * in Phase 3.
+ * messages about the code. Frameworks are described by profiles and found
+ * by the scan itself (framework.rs, D62).
  */
 
 use std::collections::BTreeSet;
@@ -18,6 +18,9 @@ use std::collections::BTreeSet;
 use orange_core::config::Config;
 use orange_core::ir::{CodeModel, Diagnostic, Route, SourceFile};
 
+use framework::Detected;
+
+pub mod framework;
 #[cfg(feature = "php")]
 pub mod php;
 pub mod taint;
@@ -67,6 +70,8 @@ pub struct Project<'a> {
     pub web_root: &'a str,
     /// `orange.toml`, or the default when there is none (D46).
     pub config: &'a Config,
+    /// The app a framework pack reads (D62); none for the other packs.
+    pub app: Option<Detected<'a>>,
 }
 
 /// What a pack found.
@@ -89,6 +94,13 @@ pub trait LanguagePack: Send + Sync {
 
     /// File extensions this pack parses, lower case, without the dot.
     fn extensions(&self) -> &'static [&'static str];
+
+    /// A framework pack runs once per app of its framework that the scan
+    /// detects, on that app's files; other packs get the files no app
+    /// claims (D62).
+    fn is_framework(&self) -> bool {
+        false
+    }
 
     /// Exact file names (not parsed) the pack also wants to read, such as
     /// `.htaccess`.
@@ -113,6 +125,8 @@ pub fn all_packs() -> Vec<Box<dyn LanguagePack>> {
     vec![
         #[cfg(feature = "php")]
         Box::new(php::PhpPlain),
+        #[cfg(feature = "php")]
+        Box::new(php::PhpCodeIgniter),
     ]
 }
 

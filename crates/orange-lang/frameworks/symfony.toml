@@ -1,0 +1,10 @@
+# Orange - framework profile: Symfony (D64)
+# Author: Rhythm113
+#
+# Recognised only: Orange has no pack for it yet, and the report says so.
+
+name = "symfony"
+title = "Symfony"
+
+[detect]
+all = ["bin/console"]

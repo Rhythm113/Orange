@@ -626,7 +626,9 @@ name = "orange-lang"
 version = "0.1.0"
 dependencies = [
  "orange-core",
+ "serde",
  "thiserror",
+ "toml",
  "tree-sitter",
  "tree-sitter-php",
 ]

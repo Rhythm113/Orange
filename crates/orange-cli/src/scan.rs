@@ -26,6 +26,7 @@ use orange_core::emit::{self, EmitError};
 use orange_core::ir::{CodeModel, Diagnostic, Route, Severity, SourceFile};
 use orange_core::openapi::{OpenApi, OpenApiError};
 use orange_core::plan::{Generator, Plan, Run, RunMode};
+use orange_lang::framework::{self, Detected};
 use orange_lang::{MAX_SOURCE_BYTES, Project, ProjectFile};
 
 /// More files than this in one scan is refused. The largest repositories
@@ -77,6 +78,16 @@ pub struct Outcome {
     pub plan: Plan,
     pub graph: orange_graph::CodeGraph,
     pub warnings: u32,
+    /// The frameworks found (D62), read by a pack or not.
+    pub frameworks: Vec<Framework>,
+}
+
+/// A framework found in the project, for people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Framework {
+    pub title: String,
+    /// A pack read it; otherwise it was only recognised (D64).
+    pub read: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -156,10 +167,41 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
     let mut packs_used = BTreeSet::new();
     let mut web_root_used: Option<String> = None;
 
-    for pack in orange_lang::all_packs() {
-        let own: Vec<&String> = paths
+    /* The harness: find the frameworks, then run each framework pack once
+     * per app on that app's files, and the other packs on the rest. */
+    let apps = framework::detect(&all_paths);
+    if !options.quiet {
+        for app in &apps {
+            let place = if app.base.is_empty() { "." } else { app.base };
+            eprintln!("note: {place}: this is {}", app.profile.title);
+        }
+    }
+    let packs = orange_lang::all_packs();
+    let mut runs: Vec<(&dyn orange_lang::LanguagePack, Option<Detected<'_>>)> = Vec::new();
+    for pack in &packs {
+        if pack.is_framework() {
+            runs.extend(
+                apps.iter()
+                    .filter(|a| a.profile.pack.as_deref() == Some(pack.name()))
+                    .map(|a| (pack.as_ref(), Some(*a))),
+            );
+        } else {
+            runs.push((pack.as_ref(), None));
+        }
+    }
+
+    for (pack, app) in runs {
+        let of_language: Vec<&String> = paths
             .iter()
             .filter(|p| has_extension(p, pack.extensions()))
+            .collect();
+        let own: Vec<&String> = of_language
+            .iter()
+            .copied()
+            .filter(|p| match &app {
+                Some(app) => app.reads(p),
+                None => !apps.iter().any(|a| a.claims(p)),
+            })
             .collect();
         if own.is_empty() {
             continue;
@@ -167,9 +209,10 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         let web_root = if pack.uses_web_root() {
             let chosen = match &explicit_web_root {
                 Some(w) => w.clone(),
-                None => detect_web_root(&own),
+                None => detect_web_root(&of_language),
             };
-            if explicit_web_root.is_none() && !chosen.is_empty() && !options.quiet {
+            let first = web_root_used.is_none();
+            if first && explicit_web_root.is_none() && !chosen.is_empty() && !options.quiet {
                 eprintln!(
                     "note: using {chosen}/ as the web root (no PHP file in the scan root; pass --web-root to choose)"
                 );
@@ -197,6 +240,7 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
             all_paths: &all_paths,
             web_root: &web_root,
             config: &config,
+            app,
         };
         let output = pack.analyse(&project);
         if !output.files.is_empty() {
@@ -210,8 +254,7 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         files.extend(output.files);
         routes.extend(output.routes);
         diagnostics.extend(output.diagnostics);
-        /* One pack today; with more, indexes are shifted past the
-         * functions already added. */
+        /* Indexes are shifted past the functions already added. */
         let offset = model.functions.len();
         model.functions.extend(output.code_model.functions);
         model
@@ -262,6 +305,13 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         plan,
         graph: analysis.graph,
         warnings,
+        frameworks: apps
+            .iter()
+            .map(|a| Framework {
+                title: a.profile.title.clone(),
+                read: a.profile.pack.is_some(),
+            })
+            .collect(),
     })
 }
 

@@ -21,7 +21,7 @@ use orange_core::emit::{self, EmitError};
 use orange_core::openapi::OpenApi;
 use orange_core::plan::{Candidate, Confidence, IssueClass, Origin, Plan, Status};
 
-use crate::scan::{self, Options, ScanError};
+use crate::scan::{self, Framework, Options, ScanError};
 
 pub const REPORT_FILE: &str = "report.html";
 
@@ -189,24 +189,22 @@ fn findings(plan: &Plan) -> Vec<Finding<'_>> {
 }
 
 /// What the project holds that Orange cannot read yet, in plain words.
-fn blind_spots(root: &Path) -> Vec<String> {
+fn blind_spots(root: &Path, frameworks: &[Framework]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut framework = |name: &str| {
-        out.push(format!(
-            "This project uses {name}. Orange cannot find its pages yet, so most of the project was NOT checked."
-        ));
-    };
-    if root.join("application/controllers").is_dir() {
-        framework("CodeIgniter");
-    }
-    if root.join("artisan").is_file() {
-        framework("Laravel");
-    }
-    if root.join("bin/console").is_file() {
-        framework("Symfony");
-    }
-    if root.join("wp-includes").is_dir() || root.join("wp-config.php").is_file() {
-        framework("WordPress");
+    for framework in frameworks {
+        let name = &framework.title;
+        let line = if framework.read {
+            format!(
+                "This project uses {name}. Its pages and access checks were read, but its code was NOT checked for the other problems (running commands, SQL injection, script injection and the rest); a 0 there means not checked."
+            )
+        } else {
+            format!(
+                "This project uses {name}. Orange cannot find its pages yet, so most of the project was NOT checked."
+            )
+        };
+        if !out.contains(&line) {
+            out.push(line);
+        }
     }
     if root.join("manage.py").is_file()
         || root.join("requirements.txt").is_file()
@@ -261,7 +259,7 @@ pub fn run(options: &Options) -> Result<Audit, ScanError> {
     let api = OpenApi::from_plan("Orange scan", &outcome.plan, None)?;
     emit::write_outputs(&options.out, &outcome.plan, &api)?;
     let name = project_name(&options.root);
-    let blind = blind_spots(&options.root);
+    let blind = blind_spots(&options.root, &outcome.frameworks);
     let found = findings(&outcome.plan);
     let report = options.out.join(REPORT_FILE);
     std::fs::write(&report, html(&name, &outcome.plan, &found, &blind)).map_err(|source| {

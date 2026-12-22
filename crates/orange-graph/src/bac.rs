@@ -156,11 +156,11 @@ fn bac3(endpoint_id: &str, route: &Route, all: &[Route], out: &mut Vec<Candidate
     let Some(sink) = route.sinks.iter().find(|s| s.state_changing) else {
         return;
     };
-    let folder = folder_of(&route.path);
+    let folder = group_of(route);
     let mut siblings: BTreeMap<&str, bool> = BTreeMap::new();
     for other in all
         .iter()
-        .filter(|r| r.path != route.path && folder_of(&r.path) == folder)
+        .filter(|r| r.path != route.path && group_of(r) == folder)
     {
         let guarded = entry_guards(other).any(|(_, g)| g.kind != GuardKind::Unknown);
         let slot = siblings.entry(other.path.as_str()).or_insert(true);
@@ -195,9 +195,10 @@ fn bac3(endpoint_id: &str, route: &Route, all: &[Route], out: &mut Vec<Candidate
             expect: AccessExpect::Deny,
         }],
         note: format!(
-            "{} changes state with no access check, while the {} other endpoints in {folder}/ all have one.",
+            "{} changes state with no access check, while the {} other endpoints in {folder}{} all have one.",
             route.path,
-            siblings.len()
+            siblings.len(),
+            if route.group.is_some() { "" } else { "/" }
         ),
     });
 }
@@ -342,6 +343,14 @@ fn kind_word(kind: GuardKind) -> &'static str {
 }
 
 /// `/admin/users.php` -> `/admin`; `/index.php` -> ``.
+/// Pages that belong together: one controller, or one folder.
+fn group_of(route: &Route) -> &str {
+    route
+        .group
+        .as_deref()
+        .unwrap_or_else(|| folder_of(&route.path))
+}
+
 fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
 }

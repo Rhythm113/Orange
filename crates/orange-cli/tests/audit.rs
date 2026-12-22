@@ -54,11 +54,36 @@ fn shop_report_counts_rce_and_names_the_code() {
 
 #[test]
 fn a_framework_orange_cannot_read_is_never_a_clean_result() {
-    let project = fresh("audit-ci3");
-    fs::create_dir_all(project.join("application/controllers")).expect("folder");
-    fs::write(project.join("index.php"), "<?php\necho 1;\n").expect("file");
-    let (screen, report) = audit(&project, &project.join("result"));
-    assert!(screen.contains("NOTE: This project uses CodeIgniter."));
+    for (test, marker, title) in [
+        ("laravel", "artisan", "Laravel"),
+        ("symfony", "bin/console", "Symfony"),
+        ("wordpress", "wp-config.php", "WordPress"),
+    ] {
+        let project = fresh(&format!("audit-{test}"));
+        let file = project.join(marker);
+        fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+        fs::write(file, "<?php\n").expect("file");
+        fs::write(project.join("index.php"), "<?php\necho 1;\n").expect("file");
+        let (screen, report) = audit(&project, &project.join("result"));
+        assert!(
+            screen.contains(&format!(
+                "NOTE: This project uses {title}. Orange cannot find"
+            )),
+            "{screen}"
+        );
+        assert!(report.contains("What was not checked"));
+        assert!(report.contains("does not mean the project is safe"));
+    }
+}
+
+#[test]
+fn a_codeigniter_report_says_what_was_and_was_not_checked() {
+    let campus =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/php-codeigniter3/campus");
+    let (screen, report) = audit(&campus, &fresh("audit-campus"));
+    assert!(screen.contains("uses CodeIgniter 3. Its pages and access checks were read"));
+    assert!(screen.contains("a 0 there means not checked"));
+    assert!(screen.contains("Part of this project was not checked."));
     assert!(report.contains("What was not checked"));
-    assert!(report.contains("does not mean the project is safe"));
+    assert!(report.contains("GET /reports"), "the open report page");
 }

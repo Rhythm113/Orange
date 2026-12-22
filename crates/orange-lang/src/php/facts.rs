@@ -20,7 +20,10 @@ use std::collections::HashMap;
 
 use std::collections::BTreeSet;
 
+mod fw;
 mod ir_lower;
+
+pub(crate) use fw::{Address, ClassDef, FwCx, NameCond, Setting, Value, class_heads};
 
 use orange_core::plan::{HttpMethod, SinkKind};
 use tree_sitter::Node;
@@ -37,6 +40,8 @@ pub(crate) enum Container {
     Json,
     /// `$_REQUEST`: query on GET, form on methods with a body.
     Request,
+    /// An argument of a page function, or `#3` for address part 3 (D65).
+    Path,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -64,6 +69,11 @@ pub(crate) struct Ctx {
     /// Guard sites of the same body that run before this fact on every
     /// path to it (D41). Set by the lowering; local to one body.
     pub after: Vec<Active>,
+    /// Inside code that runs only for some pages, by name (D63).
+    pub when: Vec<NameCond>,
+    /// After a `return` under a condition Orange cannot read: what comes
+    /// later may not run.
+    pub maybe: bool,
     /// Guard sites of other bodies that run before this fact, found while
     /// following includes and calls. Set by the route builder.
     pub guards: BTreeSet<GuardRef>,
@@ -79,6 +89,8 @@ impl Ctx {
             methods: inner.methods.clone().or_else(|| self.methods.clone()),
             dispatch: inner.dispatch.clone().or_else(|| self.dispatch.clone()),
             after: inner.after.clone(),
+            when: Vec::new(),
+            maybe: false,
             guards,
         }
     }
@@ -89,6 +101,26 @@ impl Ctx {
 pub(crate) struct Active {
     pub site: u32,
     pub methods: Option<Vec<HttpMethod>>,
+    /// Limited to some pages, by name (D63).
+    pub when: Vec<NameCond>,
+    /// The failing branch only returns: it protects the rest of this body,
+    /// not the caller.
+    pub local: bool,
+    /// The body may return before it gets there, so a caller cannot rely
+    /// on it.
+    pub maybe: bool,
+}
+
+impl Active {
+    fn plain(site: u32, methods: Option<Vec<HttpMethod>>) -> Active {
+        Active {
+            site,
+            methods,
+            when: Vec::new(),
+            local: false,
+            maybe: false,
+        }
+    }
 }
 
 /// A guard site in some body of the project: file index, function index
@@ -100,6 +132,7 @@ pub(crate) struct GuardRef {
     pub function: Option<u32>,
     pub site: u32,
     pub methods: Option<Vec<HttpMethod>>,
+    pub when: Vec<NameCond>,
 }
 
 /// A statement that may establish a guard. Whether it does is decided
@@ -110,6 +143,8 @@ pub(crate) enum SiteKind {
     Guard(GuardSyntax),
     /// A call statement, function name in lower case.
     Call(String),
+    /// A call the framework makes before the page function (D63).
+    Before(String),
     /// An include statement, by index into the body's includes.
     Include(usize),
 }
@@ -164,6 +199,8 @@ pub(crate) struct Read {
     /// Inside `isset`, `empty`, `array_key_exists`, left of `??`, or
     /// read through `filter_input`.
     pub optional: bool,
+    /// A validation rule says it must be there (D65).
+    pub must: bool,
     pub ctx: Ctx,
 }
 
@@ -241,6 +278,8 @@ pub(crate) struct Body {
     /// What the body's return statements test, for predicate functions
     /// such as `is_logged_in()` (D42).
     pub returns: Vec<GuardTest>,
+    /// Calls a function whose name is a value (`$this->$name()`).
+    pub dynamic_call: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +291,12 @@ pub(crate) struct DynamicRead {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FunctionDef {
+    /// Lower case; `class::method` for a method (frameworks only).
     pub name: String,
+    /// The name as written, for people.
+    pub shown: String,
+    /// Set on a pseudo entry (D63): the function it is a copy of.
+    pub entry_of: Option<usize>,
     pub line: u32,
     pub body: Body,
     /// Parameter names, in order, for the taint summary (D52).
@@ -270,6 +314,11 @@ pub(crate) struct FileFacts {
     pub direct_access_guard: bool,
     /// The top-level code in the taint IR (D52).
     pub top_ir: Vec<crate::taint::ir::Stmt>,
+    /// The next three are read only when a framework profile is in force.
+    pub classes: Vec<ClassDef>,
+    /// Property name and class of every object the file loads.
+    pub loads: Vec<(String, String)>,
+    pub settings: Vec<Setting>,
 }
 
 /// The method checks of a condition, each `(positive, methods)`, and the
@@ -299,13 +348,23 @@ const OUTPUT_FUNCTIONS: [&str; 15] = [
     "ob_end_flush",
 ];
 
-pub(crate) fn lower(path: &str, source: &[u8], tree: &tree_sitter::Tree) -> FileFacts {
+pub(crate) fn lower(
+    path: &str,
+    source: &[u8],
+    tree: &tree_sitter::Tree,
+    fw: Option<&FwCx<'_>>,
+) -> FileFacts {
     let root = tree.root_node();
     let mut lower = Lower {
         src: source,
         path,
         dir: crate::parent_dir(path),
         next_dispatch: 0,
+        fw,
+        class: None,
+        loads: Vec::new(),
+        leaves: Vec::new(),
+        may_leave: false,
     };
 
     let mut top = Body::default();
@@ -320,6 +379,8 @@ pub(crate) fn lower(path: &str, source: &[u8], tree: &tree_sitter::Tree) -> File
 
     let mut functions = Vec::new();
     lower.collect_functions(root, &mut functions);
+    let classes = lower.collect_classes(root, &mut functions);
+    let settings = lower.settings(root);
 
     FileFacts {
         path: path.to_string(),
@@ -327,6 +388,9 @@ pub(crate) fn lower(path: &str, source: &[u8], tree: &tree_sitter::Tree) -> File
         functions,
         direct_access_guard: lower.has_direct_access_guard(root),
         top_ir: lower.lower_body(root),
+        classes,
+        settings,
+        loads: std::mem::take(&mut lower.loads),
     }
 }
 
@@ -346,6 +410,15 @@ enum Alias {
     /// `$user = $_SESSION['user']`: a session value, by key (None for the
     /// whole session).
     Session(Option<String>),
+    /// A whole request array: `$post = $this->input->post()`.
+    Whole(Container),
+    /// An object of the framework, as fw.rs names it: `this` for `$CI =&
+    /// get_instance()`, `this.db` for `$db = $this->db`.
+    Place(String),
+    /// `$x = new Name()`, class name in lower case.
+    Object(String),
+    /// The name of the page asked for (D63).
+    Address(Address),
 }
 
 /// Variables of one body. PHP functions have their own scope.
@@ -359,6 +432,8 @@ struct Scope {
     arrays: HashMap<String, Vec<(String, String)>>,
     /// `in_array($page, ['a', 'b'])`
     allowlists: HashMap<String, Vec<String>>,
+    /// `$open = ['login', 'home']`
+    lists: HashMap<String, Vec<String>>,
 }
 
 /// A piece of an include path expression.
@@ -379,6 +454,13 @@ struct Lower<'a> {
     dir: &'a str,
     /// Dispatch indexes are unique per file, across all its bodies.
     next_dispatch: usize,
+    /// The framework in force, if any (D63).
+    fw: Option<&'a FwCx<'a>>,
+    class: Option<fw::ClassCx>,
+    loads: Vec<(String, String)>,
+    /// Pages for which the statement just read left the body.
+    leaves: Vec<NameCond>,
+    may_leave: bool,
 }
 
 impl<'a> Lower<'a> {
@@ -410,18 +492,22 @@ impl<'a> Lower<'a> {
                     .find(|c| c.kind() != "comment");
                 if let Some(expr) = expr {
                     self.walk(expr, ctx, Flags::default(), scope, body);
+                    if self.fw.is_some() {
+                        return self.fw_statement_sites(expr, ctx, scope, body);
+                    }
                     if let Some(site) = self.statement_site(expr, ctx, body) {
-                        return vec![Active {
-                            site,
-                            methods: None,
-                        }];
+                        return vec![Active::plain(site, None)];
                     }
                 }
             }
             "return_statement" => {
                 if let Some(expr) = node.named_child(0) {
                     self.walk(expr, ctx, Flags::default(), scope, body);
-                    let tests = self.classify(expr, false, scope);
+                    let tests = if self.fw.is_some() {
+                        self.fw_return_tests(expr, ctx, scope, body)
+                    } else {
+                        self.classify(expr, false, scope)
+                    };
                     for test in tests {
                         if !body.returns.contains(&test) {
                             body.returns.push(test);
@@ -429,10 +515,19 @@ impl<'a> Lower<'a> {
                     }
                 }
             }
+            "member_call_expression"
+            | "nullsafe_member_call_expression"
+            | "scoped_call_expression"
+            | "object_creation_expression"
+                if self.fw.is_some() =>
+            {
+                self.fw_member_call(node, ctx, flags, scope, body)
+            }
             "member_call_expression" | "nullsafe_member_call_expression" => {
                 self.member_sink(node, ctx, scope, body);
                 self.walk_children(node, ctx, scope, body);
             }
+            "if_statement" if self.fw.is_some() => return self.fw_if(node, ctx, scope, body),
             "if_statement" => return self.if_statement(node, ctx, scope, body),
             "switch_statement" => return self.switch_statement(node, ctx, scope, body),
             /* Collected on their own; class methods wait for Phase 2. */
@@ -471,7 +566,23 @@ impl<'a> Lower<'a> {
                         ctx: ctx.clone(),
                     });
                 }
+                /* `(int) $id` types an argument of a page function. */
+                if flags.integer
+                    && let Some(Alias::Input(input)) = self.alias(node, scope)
+                    && input.container == Container::Path
+                {
+                    body.reads.push(Read {
+                        input: input.clone(),
+                        line: line_of(node),
+                        integer: true,
+                        optional: true,
+                        must: false,
+                        ctx: ctx.clone(),
+                    });
+                }
             }
+            "member_access_expression" | "nullsafe_member_access_expression"
+                if self.fw_property(node, ctx, scope, body) => {}
             "member_access_expression" | "nullsafe_member_access_expression" => {
                 let object = node.child_by_field_name("object");
                 let name = node.child_by_field_name("name");
@@ -488,6 +599,7 @@ impl<'a> Lower<'a> {
                             line: line_of(node),
                             integer: flags.integer,
                             optional: flags.optional,
+                            must: false,
                             ctx: ctx.clone(),
                         });
                     }
@@ -572,6 +684,8 @@ impl<'a> Lower<'a> {
             let new = self.walk(child, &local, Flags::default(), scope, body);
             local.after.extend(new.iter().cloned());
             established.extend(new);
+            local.when.append(&mut self.leaves);
+            local.maybe |= std::mem::take(&mut self.may_leave) || self.fw_loop_leaves(child);
         }
         established
     }
@@ -658,6 +772,7 @@ impl<'a> Lower<'a> {
                             line: line_of(node),
                             integer: flags.integer,
                             optional: flags.optional,
+                            must: false,
                             ctx: ctx.clone(),
                         });
                     }
@@ -687,6 +802,22 @@ impl<'a> Lower<'a> {
                 line: line_of(node),
                 integer: flags.integer,
                 optional: flags.optional,
+                must: false,
+                ctx: ctx.clone(),
+            });
+            return;
+        }
+
+        if let (Some(key), Some(Alias::Whole(container))) = (&key, self.alias(object, scope)) {
+            body.reads.push(Read {
+                input: InputRef {
+                    container: *container,
+                    key: key.clone(),
+                },
+                line: line_of(node),
+                integer: flags.integer,
+                optional: true,
+                must: false,
                 ctx: ctx.clone(),
             });
             return;
@@ -747,6 +878,7 @@ impl<'a> Lower<'a> {
                                 line: line_of(node),
                                 integer: false,
                                 optional: true,
+                                must: false,
                                 ctx: ctx.clone(),
                             });
                         }
@@ -768,6 +900,7 @@ impl<'a> Lower<'a> {
                         line: line_of(node),
                         integer,
                         optional: true,
+                        must: false,
                         ctx: ctx.clone(),
                     });
                 }
@@ -1097,7 +1230,10 @@ impl<'a> Lower<'a> {
             }
             "name" => match self.text(node) {
                 "__DIR__" => Part::Dir(self.dir.to_string()),
-                _ => Part::Other,
+                name => match self.fw.and_then(|fw| fw.constant(name)) {
+                    Some(dir) => Part::Dir(dir),
+                    None => Part::Other,
+                },
             },
             "function_call_expression" => self.dirname_part(node, scope),
             "variable_name" => self.variable_part(node, scope),
@@ -1172,8 +1308,15 @@ impl<'a> Lower<'a> {
             "subscript_expression" => {
                 let object = node.named_child(0)?;
                 let key = self.string_literal(node.named_child(1)?)?;
+                if let Some(Alias::Whole(container)) = self.alias(object, scope) {
+                    return Some(InputRef {
+                        container: *container,
+                        key,
+                    });
+                }
                 input_for(self.superglobal(object)?, &key)
             }
+            "member_call_expression" => self.fw_input(node, scope),
             "variable_name" => match self.alias(node, scope)? {
                 Alias::Input(input) => Some(input.clone()),
                 _ => None,
@@ -1206,6 +1349,7 @@ impl<'a> Lower<'a> {
                         .as_deref()
                         == Some("REQUEST_METHOD")
             }
+            "member_call_expression" => self.fw_is_method(node, scope),
             "variable_name" => matches!(self.alias(node, scope), Some(Alias::Method)),
             "function_call_expression" => match self.call_name(node).as_deref() {
                 Some("strtoupper" | "strtolower") => self
@@ -1253,8 +1397,21 @@ impl<'a> Lower<'a> {
             } else if let Some(input) = self.input_of(value, scope) {
                 Some(Alias::Input(input))
             } else {
-                self.session_key(value, scope).map(Alias::Session)
+                self.session_key(value, scope)
+                    .map(Alias::Session)
+                    .or_else(|| self.fw_alias(value, scope))
             };
+            match self
+                .string_array(value)
+                .or_else(|| self.fw_list(value, scope))
+            {
+                Some(list) if self.fw.is_some() => {
+                    scope.lists.insert(var.clone(), list);
+                }
+                _ => {
+                    scope.lists.remove(&var);
+                }
+            }
             match self.sql_text(value, scope) {
                 Some(text) => {
                     scope.strings.insert(var.clone(), text);
@@ -1283,6 +1440,7 @@ impl<'a> Lower<'a> {
                 }
             }
         } else {
+            self.fw_property_object(left, right);
             self.walk(left, ctx, Flags::default(), scope, body);
         }
         self.walk(right, ctx, Flags::default(), scope, body);
@@ -1302,6 +1460,7 @@ impl<'a> Lower<'a> {
             && self.call_name(first).as_deref() == Some("file_get_contents")
             && self.is_php_input(&self.arguments(first)))
             || matches!(self.alias(first, scope), Some(Alias::RawBody))
+            || self.fw_is_raw_body(first, scope)
     }
 
     /// Returns the sites the `if` establishes for what follows it: itself
@@ -1343,17 +1502,15 @@ impl<'a> Lower<'a> {
                 };
                 let established = self.walk(branch, &inner, Flags::default(), scope, body);
                 if let Some(methods) = positive {
-                    out.extend(established.into_iter().map(|a| Active {
-                        site: a.site,
-                        methods: Some(methods.clone()),
-                    }));
+                    out.extend(
+                        established
+                            .into_iter()
+                            .map(|a| Active::plain(a.site, Some(methods.clone()))),
+                    );
                 }
             }
             if let Some(site) = guard_site {
-                out.push(Active {
-                    site,
-                    methods: None,
-                });
+                out.push(Active::plain(site, None));
             }
         }
         let mut cursor = node.walk();
@@ -1433,6 +1590,9 @@ impl<'a> Lower<'a> {
             ) {
                 continue;
             }
+            let (fw_redirects, fw_denies) = self.fw_signals(n);
+            redirects |= fw_redirects;
+            denies |= fw_denies;
             if n.kind() == "function_call_expression" {
                 let args = self.arguments(n);
                 match self.call_name(n).as_deref() {
@@ -1518,22 +1678,24 @@ impl<'a> Lower<'a> {
             "function_call_expression" => {
                 let args = self.arguments(node);
                 match self.call_name(node).as_deref() {
-                    Some("empty") if fails_when => args
+                    Some("empty" | "is_null") if fails_when => args
                         .first()
                         .and_then(|a| self.session_key(*a, scope))
-                        .map(|key| vec![truthy_test(key.as_deref())])
+                        .map(|key| self.truthy(key.as_deref()))
                         .unwrap_or_default(),
                     Some("isset") if !fails_when => args
                         .first()
                         .and_then(|a| self.session_key(*a, scope))
-                        .map(|key| vec![truthy_test(key.as_deref())])
+                        .map(|key| self.truthy(key.as_deref()))
                         .unwrap_or_default(),
                     Some("in_array") if !fails_when => match (args.first(), args.get(1)) {
                         (Some(needle), Some(haystack))
                             if self.session_key(*needle, scope).is_some() =>
                         {
+                            let key = self.session_key(*needle, scope).flatten();
                             self.string_array(*haystack)
-                                .map(|roles| vec![GuardTest::Role(roles)])
+                                .or_else(|| self.fw_list(*haystack, scope))
+                                .map(|roles| self.role_tests(key.as_deref(), roles))
                                 .unwrap_or_default()
                         }
                         _ => Vec::new(),
@@ -1548,16 +1710,21 @@ impl<'a> Lower<'a> {
                             _ => Vec::new(),
                         }
                     }
+                    Some(_)
+                        if self.fw.is_some() && args.iter().any(|a| self.is_input(*a, scope)) =>
+                    {
+                        Vec::new()
+                    }
                     Some(name) if !fails_when && !is_known_builtin(name) => {
                         vec![GuardTest::Predicate(name.to_string())]
                     }
                     _ => Vec::new(),
                 }
             }
-            _ if !fails_when => self
-                .session_key(node, scope)
-                .map(|key| vec![truthy_test(key.as_deref())])
-                .unwrap_or_default(),
+            _ if !fails_when => match self.session_key(node, scope) {
+                Some(key) => self.truthy(key.as_deref()),
+                None => self.fw_classify(node, scope),
+            },
             _ => Vec::new(),
         }
     }
@@ -1579,14 +1746,19 @@ impl<'a> Lower<'a> {
                 if fails_when
                     && matches!(other_text.as_str(), "null" | "false" | "''" | "\"\"" | "0")
                 {
-                    return vec![truthy_test(key.as_deref())];
+                    return self.truthy(key.as_deref());
                 }
                 if !fails_when && other_text == "true" {
-                    return vec![truthy_test(key.as_deref())];
+                    return self.truthy(key.as_deref());
                 }
                 if !fails_when {
-                    if let Some(role) = self.string_literal(other).filter(|r| !r.is_empty()) {
-                        return vec![GuardTest::Role(vec![role])];
+                    let literal = self.string_literal(other).filter(|r| !r.is_empty());
+                    let number = (other.kind() == "integer").then(|| self.text(other).to_string());
+                    if let Some(value) = number.or_else(|| literal.clone().filter(|v| is_flag(v))) {
+                        return value_test(key.as_deref(), &value).into_iter().collect();
+                    }
+                    if let Some(role) = literal {
+                        return self.role_tests(key.as_deref(), vec![role]);
                     }
                     if other.kind() == "name" && is_constant_name(self.text(other)) {
                         return vec![GuardTest::Role(vec![self.text(other).to_ascii_lowercase()])];
@@ -1603,6 +1775,41 @@ impl<'a> Lower<'a> {
             }
         }
         Vec::new()
+    }
+
+    /// The value of a session key is one of these. Framework code keeps
+    /// more than roles in the session (`status`, `department`): there only
+    /// a key that speaks of roles names one, the others prove a login.
+    fn role_tests(&self, key: Option<&str>, values: Vec<String>) -> Vec<GuardTest> {
+        if self.fw.is_none() {
+            return vec![GuardTest::Role(values)];
+        }
+        if !speaks_of_roles(key.unwrap_or("")) {
+            return self.truthy(key);
+        }
+        let name = key.unwrap_or("").to_ascii_lowercase();
+        let named = |v: String| {
+            if v.bytes().all(|b| b.is_ascii_digit()) {
+                format!("{name}={v}")
+            } else {
+                v
+            }
+        };
+        vec![GuardTest::Role(values.into_iter().map(named).collect())]
+    }
+
+    /// A session value that is set. In framework code a captcha or a
+    /// message kept in the session says nothing about who is asking.
+    fn truthy(&self, key: Option<&str>) -> Vec<GuardTest> {
+        const NOT_A_LOGIN: [&str; 14] = [
+            "captcha", "error", "message", "msg", "lang", "csrf", "cart", "flash", "attempt",
+            "otp", "2fa", "forget", "tmp", "redirect",
+        ];
+        let name = key.unwrap_or("").to_ascii_lowercase();
+        if self.fw.is_some() && NOT_A_LOGIN.iter().any(|w| name.contains(w)) {
+            return Vec::new();
+        }
+        vec![truthy_test(key)]
     }
 
     /// The other side of a credential comparison (D38): an environment
@@ -1663,11 +1870,15 @@ impl<'a> Lower<'a> {
                 let key = node.named_child(1).and_then(|i| self.string_literal(i));
                 Some(key.or(outer))
             }
+            "member_call_expression"
+            | "member_access_expression"
+            | "nullsafe_member_access_expression" => self.fw_session_key(node, scope),
             "binary_expression" => {
                 let op = node.child_by_field_name("operator").map(|o| self.text(o))?;
                 (op == "??").then(|| self.session_key(node.child_by_field_name("left")?, scope))?
             }
             "cast_expression" => self.session_key(node.child_by_field_name("value")?, scope),
+            "function_call_expression" => self.fw_wrapped_session(node, scope),
             _ => None,
         }
     }
@@ -1781,6 +1992,7 @@ impl<'a> Lower<'a> {
         statements.iter().any(|s| match s.kind() {
             "exit_statement" => true,
             "expression_statement" => s.named_child(0).is_some_and(|e| match e.kind() {
+                _ if self.fw_ends(e) => true,
                 "name" => matches!(self.text(e).to_ascii_lowercase().as_str(), "die" | "exit"),
                 "function_call_expression" => {
                     matches!(self.call_name(e).as_deref(), Some("die" | "exit"))
@@ -1839,8 +2051,8 @@ impl<'a> Lower<'a> {
                                 inner.after.extend(new.iter().cloned());
                                 if let Some(methods) = &methods {
                                     out.extend(new.into_iter().map(|a| Active {
-                                        site: a.site,
                                         methods: Some(methods.clone()),
+                                        ..a
                                     }));
                                 }
                             }
@@ -1930,18 +2142,11 @@ impl<'a> Lower<'a> {
             let mut body = Body::default();
             let mut scope = Scope::default();
             body.end_active = self.walk_list(body_node, &Ctx::default(), &mut scope, &mut body);
-            let params = node
-                .child_by_field_name("parameters")
-                .map(|list| {
-                    let mut cursor = list.walk();
-                    list.named_children(&mut cursor)
-                        .filter_map(|p| p.child_by_field_name("name"))
-                        .map(|n| self.text(n).trim_start_matches('$').to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let params = self.param_names(node);
             out.push(FunctionDef {
                 name: self.text(name).to_ascii_lowercase(),
+                shown: self.text(name).to_ascii_lowercase(),
+                entry_of: None,
                 line: line_of(node),
                 body,
                 params,
@@ -1957,6 +2162,18 @@ impl<'a> Lower<'a> {
         for child in children {
             self.collect_functions(child, out);
         }
+    }
+
+    fn param_names(&self, node: Node<'_>) -> Vec<String> {
+        node.child_by_field_name("parameters")
+            .map(|list| {
+                let mut cursor = list.walk();
+                list.named_children(&mut cursor)
+                    .filter_map(|p| p.child_by_field_name("name"))
+                    .map(|n| self.text(n).trim_start_matches('$').to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn has_direct_access_guard(&self, root: Node<'_>) -> bool {
@@ -2194,6 +2411,37 @@ fn truthy_test(key: Option<&str>) -> GuardTest {
         | "moderator" => GuardTest::Role(vec![name.to_string()]),
         _ => GuardTest::Authn,
     }
+}
+
+/// Values that say yes or no rather than name a role.
+fn is_flag(value: &str) -> bool {
+    value.bytes().all(|b| b.is_ascii_digit())
+        || matches!(
+            value.to_ascii_lowercase().as_str(),
+            "yes" | "true" | "on" | "y"
+        )
+}
+
+/// `$_SESSION['level'] == 3`: a role named after key and value when the
+/// key speaks of roles, otherwise a login flag.
+fn value_test(key: Option<&str>, value: &str) -> Option<GuardTest> {
+    let name = key.unwrap_or("");
+    if speaks_of_roles(name) {
+        let name = name.to_ascii_lowercase();
+        return Some(GuardTest::Role(vec![format!("{name}={value}")]));
+    }
+    /* Being 0 is what a visitor who is not logged in passes. */
+    (value != "0").then(|| truthy_test(key))
+}
+
+fn speaks_of_roles(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    !key.starts_with("is_")
+        && [
+            "role", "type", "level", "group", "rank", "access", "priv", "admin",
+        ]
+        .iter()
+        .any(|w| key.contains(w))
 }
 
 /// PHP functions that never answer a guard question; `!f()` on them is

@@ -44,6 +44,9 @@ pub struct Route {
     pub bypass: Option<Bypass>,
     /// Request values that reach sinks for this method (Phase 3, D52).
     pub flows: Vec<Flow>,
+    /// The file whose pages belong together (a controller); none when the
+    /// folder of the path says it.
+    pub group: Option<String>,
 }
 
 /// One flow from a request value to a sink, as seen from one route.

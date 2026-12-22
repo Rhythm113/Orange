@@ -25,6 +25,8 @@ pub enum Container {
     Json,
     /// Query on GET, form on methods with a body.
     Request,
+    /// An argument of a page function (D65).
+    Path,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

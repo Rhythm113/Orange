@@ -55,7 +55,7 @@ stage_proofs() {
 }
 
 # Fixture apps whose openapi.yaml must pass redocly lint (AC1.5).
-OPENAPI_FIXTURES="fixtures/php-plain/shop"
+OPENAPI_FIXTURES="fixtures/php-plain/shop fixtures/php-codeigniter3/campus"
 
 stage_openapi() {
   local tools="target/tools/redocly" out="target/tools/openapi-check" cli fixture name

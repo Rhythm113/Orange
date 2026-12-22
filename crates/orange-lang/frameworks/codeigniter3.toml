@@ -1,0 +1,221 @@
+# Orange - framework profile: CodeIgniter 3 (D62, D63)
+# Author: Rhythm113
+#
+# The pseudo structure of the framework: how to recognise it, where its
+# parts are, the order a request runs in, and what its own calls mean. All
+# folders are relative to the app folder, the one that holds the files
+# listed under [detect]. Names are lower case where PHP ignores case.
+
+name = "codeigniter3"
+title = "CodeIgniter 3"
+pack = "php-codeigniter3"
+
+[detect]
+all = ["application/controllers/"]
+any = [
+    "application/config/routes.php",
+    "application/config/config.php",
+    "application/config/autoload.php",
+    "application/config/hooks.php",
+    "system/core/CodeIgniter.php",
+]
+none = ["spark"]
+
+[structure]
+# Folders this framework owns: other packs leave them alone.
+claims = ["application", "system"]
+front = "index.php"
+# Third-party or generated code inside the claimed folders.
+skip = ["system", "application/third_party", "application/cache", "application/logs"]
+controllers = "application/controllers"
+views = "application/views"
+config = "application/config"
+constants = { APPPATH = "application", BASEPATH = "system", FCPATH = "", VIEWPATH = "application/views" }
+
+[routing]
+file = "application/config/routes.php"
+variable = "route"
+default_controller = "default_controller"
+reserved = ["default_controller", "404_override", "translate_uri_dashes"]
+default_method = "index"
+hidden_prefix = "_"
+remap = "_remap"
+
+[lifecycle]
+# Hooks run only when the switch is on; these points run before the page.
+hook_file = "application/config/hooks.php"
+hook_variable = "hook"
+hook_switch = "enable_hooks"
+hook_points = ["pre_system", "pre_controller", "post_controller_constructor"]
+autoload_file = "application/config/autoload.php"
+autoload_variable = "autoload"
+# Functions that return the running controller.
+instance = ["get_instance"]
+# Functions that return one of its parts by name: load_class('Router').
+parts = ["load_class"]
+# Classes that belong to the framework: never followed.
+classes = ["ci_controller", "ci_model", "ci_loader", "ci_input", "ci_session", "rest_controller"]
+
+# REST pages: function names end in the method, and a config file can ask
+# for a key or a login on every page.
+[rest]
+base = ["rest_controller"]
+file = "application/config/rest.php"
+key_switch = "rest_enable_keys"
+key_name = "rest_key_name"
+key_default = "X-API-KEY"
+login_switch = "rest_auth"
+
+# What the framework's functions do to the request.
+[[ends]]
+function = "redirect"
+denies = "login_address"
+[[ends]]
+function = "show_404"
+denies = "never"
+[[ends]]
+function = "show_error"
+denies = "status"
+
+# What the framework's calls mean. "on" is the object, seen from the
+# controller; "is" is the meaning.
+[[call]]
+on = "this.input"
+names = ["get"]
+is = "input"
+from = "query"
+[[call]]
+on = "this.input"
+names = ["post", "input_stream"]
+is = "input"
+from = "form"
+[[call]]
+on = "this.input"
+names = ["get_post", "post_get"]
+is = "input"
+from = "request"
+[[call]]
+on = "this.input"
+names = ["cookie"]
+is = "input"
+from = "cookie"
+[[call]]
+on = "this.input"
+names = ["get_request_header"]
+is = "input"
+from = "header"
+[[call]]
+on = "this.input"
+names = ["server"]
+is = "input"
+from = "server"
+[[call]]
+on = "this.input"
+names = ["raw_input_stream"]
+is = "raw_body"
+[[call]]
+on = "this.input"
+names = ["method"]
+is = "request_method"
+[[call]]
+on = "this.uri"
+names = ["segment", "rsegment"]
+is = "segment"
+[[call]]
+on = "this.router"
+names = ["fetch_class", "class"]
+is = "controller_name"
+[[call]]
+on = "this.router"
+names = ["fetch_method", "method"]
+is = "action_name"
+
+[[call]]
+on = "this.session"
+names = ["userdata", "has_userdata", "all_userdata"]
+is = "session"
+[[call]]
+on = "this.session"
+names = ["set_userdata", "unset_userdata", "sess_destroy", "flashdata", "set_flashdata", "tempdata", "sess_regenerate"]
+is = "nothing"
+[[call]]
+on = "this.session"
+names = ["*"]
+is = "session_property"
+
+[[call]]
+on = "this.load"
+names = ["view"]
+is = "view"
+[[call]]
+on = "this.load"
+names = ["model"]
+is = "load"
+alias = 1
+[[call]]
+on = "this.load"
+names = ["library", "driver"]
+is = "load"
+alias = 2
+[[call]]
+on = "this.load"
+names = ["helper", "database", "config", "language", "vars", "file", "dbforge", "dbutil"]
+is = "nothing"
+
+[[call]]
+on = "this.form_validation"
+names = ["set_rules"]
+is = "rules"
+[[call]]
+on = "this.upload"
+names = ["do_upload"]
+is = "upload"
+default = "userfile"
+
+[[call]]
+on = "this.db"
+names = ["insert", "insert_batch", "update", "update_batch", "replace", "delete", "truncate", "empty_table"]
+is = "db_write"
+[[call]]
+on = "this.db"
+names = ["query", "simple_query"]
+is = "db_query"
+[[call]]
+on = "this.db"
+names = ["*"]
+is = "db_read"
+
+[[call]]
+on = "this.output"
+names = ["*"]
+is = "output"
+
+# REST_Controller's own functions, on classes that extend it.
+[[call]]
+on = "this"
+names = ["get", "query"]
+rest = true
+is = "input"
+from = "query"
+[[call]]
+on = "this"
+names = ["post", "put", "patch", "delete"]
+rest = true
+is = "input"
+from = "form"
+[[call]]
+on = "this"
+names = ["response", "set_response"]
+rest = true
+is = "respond"
+
+# Ion Auth, the login library most CodeIgniter 3 projects use.
+[[call]]
+on = "this.ion_auth"
+names = ["logged_in"]
+is = "guard"
+[[call]]
+on = "this.ion_auth"
+names = ["is_admin"]
+is = "guard"
+role = "admin"

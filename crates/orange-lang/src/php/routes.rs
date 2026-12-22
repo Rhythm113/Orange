@@ -25,10 +25,12 @@ use orange_core::plan::{
 };
 
 use super::catalogue::PhpCatalogue;
+use super::facts::FwCx;
 use super::facts::{
-    Active, Container, Ctx, DispatchTag, FileFacts, GuardRef, GuardSyntax, GuardTest,
-    IncludeTarget, InputRef, MethodCheck, Read, Sink, SiteKind,
+    Active, Address, Container, Ctx, DispatchTag, FileFacts, GuardRef, GuardSyntax, GuardTest,
+    IncludeTarget, InputRef, MethodCheck, NameCond, Read, Sink, SiteKind,
 };
+use super::mvc::{self, Entries, Entry, Page};
 use crate::taint::engine::{Catalogue, Engine, FileId, FlowHit, FnId, Program};
 use crate::taint::ir::{Container as TaintContainer, FunctionIr, Line, Stmt};
 use crate::{Project, join_normalize, parent_dir};
@@ -112,12 +114,73 @@ struct Reach {
     dispatch_includes: Vec<(String, Loc, BTreeSet<GuardRef>)>,
     /// The entry's guard sites in force at its end (D41).
     end: Vec<Active>,
-    /// The include closure, for resolving calls of guard sites.
-    closure: HashSet<usize>,
+    /// How calls are resolved from here.
+    focus: Focus,
     entry_dir: String,
 }
 
+/// What a call name means depends on the page: the files it includes
+/// (D24) and, with a framework, its class and names (D63).
+#[derive(Debug, Clone, Default)]
+struct Focus {
+    closure: HashSet<usize>,
+    class: Option<String>,
+    page: Option<Page>,
+}
+
+impl Focus {
+    /// Whether code limited to some pages runs for this one.
+    fn runs(&self, when: &[NameCond]) -> bool {
+        let Some(page) = &self.page else {
+            return true;
+        };
+        when.iter().all(|cond| {
+            let name = match cond.what {
+                Address::Controller => page.controller.as_str(),
+                Address::Action => page.action.as_str(),
+                Address::Segment(n) => (n as usize)
+                    .checked_sub(1)
+                    .and_then(|i| page.segments.get(i))
+                    .map_or("", String::as_str),
+            };
+            cond.values.iter().any(|v| v == name) != cond.negate
+        })
+    }
+}
+
+/// Classes and loaded objects of a framework project.
+#[derive(Debug, Default)]
+struct Classes {
+    parents: HashMap<String, String>,
+    /// Property name -> the classes it is loaded as.
+    properties: HashMap<String, BTreeSet<String>>,
+}
+
+/// The contexts each body was reached in. A second visit under the same
+/// conditions with the same guards or more in force adds nothing: every
+/// fact is already known with weaker protection, which is what counts.
+#[derive(Debug, Default)]
+struct Seen {
+    contexts: HashMap<BodyId, Vec<Ctx>>,
+}
+
+impl Seen {
+    fn is_new(&mut self, body: BodyId, ctx: &Ctx) -> bool {
+        let known = self.contexts.entry(body).or_default();
+        let covered = known.iter().any(|k| {
+            k.methods == ctx.methods
+                && k.dispatch == ctx.dispatch
+                && k.guards.is_subset(&ctx.guards)
+        });
+        if !covered {
+            known.push(ctx.clone());
+        }
+        !covered
+    }
+}
+
 struct Builder<'a> {
+    classes: Classes,
     facts: &'a [FileFacts],
     by_path: HashMap<&'a str, usize>,
     /// function name -> (file index, function index)
@@ -129,6 +192,12 @@ struct Builder<'a> {
     include_edges: BTreeSet<(usize, Option<String>, u32)>,
     /// Each file's functions in the taint IR, for the engine (D52).
     function_irs: Vec<Vec<FunctionIr>>,
+    /// For each body, whether each of its sites can lead to a guard at
+    /// all. Most calls cannot, and following them costs most of the time.
+    may_guard: HashMap<BodyId, Vec<bool>>,
+    /// Include closures by file and entry folder: the pages of one
+    /// controller share theirs.
+    closures: HashMap<(usize, String), HashSet<usize>>,
     /// Entries whose taint run hit its step limit.
     truncated: std::cell::RefCell<BTreeSet<String>>,
 }
@@ -139,21 +208,103 @@ pub(crate) struct Built {
     pub roles: Vec<FileRole>,
     pub diagnostics: Vec<Diagnostic>,
     pub code_model: CodeModel,
+    /// What each controller file is, in words (frameworks).
+    pub explain: Vec<(String, String)>,
 }
 
-pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
+/// The routes of a framework project (D63): the same walk as for plain
+/// PHP, from the pseudo entries instead of from files.
+pub(crate) fn build_app(facts: &mut [FileFacts], project: &Project<'_>, fw: &FwCx<'_>) -> Built {
+    let Entries {
+        list,
+        explain,
+        diagnostics,
+    } = mvc::entries(facts, fw);
+    let mut classes = Classes::default();
+    for file in facts.iter() {
+        for class in &file.classes {
+            if let Some(parent) = &class.parent {
+                let name = class.name.to_ascii_lowercase();
+                if mvc::named_after(&file.path, &name) || !classes.parents.contains_key(&name) {
+                    classes.parents.insert(name, parent.clone());
+                }
+            }
+        }
+        for (property, class) in &file.loads {
+            classes
+                .properties
+                .entry(property.clone())
+                .or_default()
+                .insert(class.clone());
+        }
+    }
+    for (property, class) in mvc::autoloaded(facts, fw) {
+        classes
+            .properties
+            .entry(property)
+            .or_default()
+            .insert(class);
+    }
+    let framework = &fw.profile().lifecycle.classes;
+    let mut builder = new_builder(facts, project, classes, framework);
+    builder.diagnostics.extend(diagnostics);
+    let base = fw.app.base;
+    let mut routes = Vec::new();
+    for entry in &list {
+        let focus = Focus {
+            class: Some(entry.class.clone()),
+            page: Some(entry.page.clone()),
+            closure: builder
+                .by_path
+                .get(entry.controller_file.as_str())
+                .copied()
+                .into_iter()
+                .collect(),
+        };
+        let body = (entry.file, Some(entry.function));
+        let reach = builder.reach(body, focus, base.to_string());
+        routes.extend(builder.page_routes(entry, &reach, fw));
+    }
+    routes.sort_by(|a, b| (a.path.as_str(), a.method).cmp(&(b.path.as_str(), b.method)));
+    /* Two pages cannot share an address: the first keeps it. */
+    routes.dedup_by(|b, a| a.path == b.path && a.method == b.method);
+    let code_model = builder.code_model();
+    Built {
+        routes,
+        roles: Vec::new(),
+        diagnostics: builder.diagnostics.into_iter().collect(),
+        code_model,
+        explain,
+    }
+}
+
+fn new_builder<'a>(
+    facts: &'a [FileFacts],
+    project: &'a Project<'a>,
+    classes: Classes,
+    framework_classes: &[String],
+) -> Builder<'a> {
     let mut by_path = HashMap::new();
     let mut functions: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     for (i, file) in facts.iter().enumerate() {
         by_path.insert(file.path.as_str(), i);
         for (j, function) in file.functions.iter().enumerate() {
+            let class = function.name.split_once("::").map(|(c, _)| c);
+            if function.entry_of.is_some()
+                || class.is_some_and(|c| framework_classes.iter().any(|f| f == c))
+            {
+                continue;
+            }
             functions
                 .entry(function.name.as_str())
                 .or_default()
                 .push((i, j));
         }
     }
-    let mut builder = Builder {
+    let may_guard = may_guard(facts, project);
+    Builder {
+        may_guard,
+        classes,
         facts,
         by_path,
         functions,
@@ -174,8 +325,13 @@ pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
                     .collect()
             })
             .collect(),
+        closures: HashMap::new(),
         truncated: std::cell::RefCell::new(BTreeSet::new()),
-    };
+    }
+}
+
+pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
+    let mut builder = new_builder(facts, project, Classes::default(), &[]);
 
     let denied = denied_dirs(project);
     let candidates: Vec<usize> = facts
@@ -209,7 +365,10 @@ pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
     let reaches: Vec<(usize, Reach)> = candidates
         .iter()
         .filter(|i| !settled.contains_key(i))
-        .map(|&i| (i, builder.reach(i)))
+        .map(|&i| {
+            let dir = parent_dir(&facts[i].path).to_string();
+            (i, builder.reach((i, None), Focus::default(), dir))
+        })
         .collect();
 
     let dispatch_targets: HashSet<&str> = reaches
@@ -322,6 +481,83 @@ pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
         roles,
         diagnostics: builder.diagnostics.into_iter().collect(),
         code_model,
+        explain: Vec::new(),
+    }
+}
+
+fn can_guard(
+    site: &super::facts::Site,
+    body: &super::facts::Body,
+    names: &HashSet<String>,
+    files: &HashSet<&str>,
+) -> bool {
+    match &site.kind {
+        SiteKind::Guard(_) => true,
+        SiteKind::Call(name) | SiteKind::Before(name) => {
+            names.contains(name.rsplit("::").next().unwrap_or(name))
+        }
+        SiteKind::Include(i) => match body.includes.get(*i).map(|x| &x.target) {
+            Some(IncludeTarget::Project(path)) => files.contains(path.as_str()),
+            _ => true,
+        },
+    }
+}
+
+/// Which sites can lead to a guard: a check itself, a call of a function
+/// whose name is that of one with a check on its way, or an include of a
+/// file with one. By name only, so it can say yes too often, never no.
+fn may_guard(facts: &[FileFacts], project: &Project<'_>) -> HashMap<BodyId, Vec<bool>> {
+    let last = |name: &str| name.rsplit("::").next().unwrap_or(name).to_string();
+    let bodies: Vec<(BodyId, &super::facts::Body)> = facts
+        .iter()
+        .enumerate()
+        .flat_map(|(i, file)| {
+            std::iter::once(((i, None), &file.top)).chain(
+                file.functions
+                    .iter()
+                    .enumerate()
+                    .map(move |(j, f)| ((i, Some(j)), &f.body)),
+            )
+        })
+        .collect();
+    let mut names: HashSet<String> = project
+        .config
+        .guards
+        .iter()
+        .map(|g| last(&g.function.to_ascii_lowercase()))
+        .collect();
+    let mut files: HashSet<&str> = HashSet::new();
+    loop {
+        let before = names.len() + files.len();
+        let can = |site: &super::facts::Site, body: &super::facts::Body| {
+            can_guard(site, body, &names, &files)
+        };
+        let mut new_names = Vec::new();
+        let mut new_files = Vec::new();
+        for (id, body) in &bodies {
+            if body.sites.iter().any(|s| can(s, body)) {
+                match id.1 {
+                    Some(j) => new_names.push(last(&facts[id.0].functions[j].name)),
+                    None => new_files.push(facts[id.0].path.as_str()),
+                }
+            }
+        }
+        names.extend(new_names);
+        files.extend(new_files);
+        if names.len() + files.len() == before {
+            return bodies
+                .iter()
+                .map(|(id, body)| {
+                    (
+                        *id,
+                        body.sites
+                            .iter()
+                            .map(|s| can_guard(s, body, &names, &files))
+                            .collect(),
+                    )
+                })
+                .collect();
+        }
     }
 }
 
@@ -344,26 +580,30 @@ fn applies(methods: Option<&Vec<HttpMethod>>, method: Option<HttpMethod>) -> boo
 }
 
 impl<'a> Builder<'a> {
-    fn reach(&mut self, entry: usize) -> Reach {
-        let entry_dir = parent_dir(&self.facts[entry].path).to_string();
-        let closure = self.include_closure(entry, &entry_dir);
+    fn reach(&mut self, entry: BodyId, mut focus: Focus, entry_dir: String) -> Reach {
+        let key = (entry.0, entry_dir.clone());
+        if !self.closures.contains_key(&key) {
+            let closure = self.include_closure(entry.0, &entry_dir);
+            self.closures.insert(key.clone(), closure);
+        }
+        focus.closure.extend(&self.closures[&key]);
         let mut reach = Reach {
-            end: self.facts[entry].top.end_active.clone(),
-            closure: closure.clone(),
+            end: body_of(&self.facts[entry.0], entry.1).end_active.clone(),
+            focus: focus.clone(),
             entry_dir: entry_dir.clone(),
             ..Reach::default()
         };
         let mut queue: VecDeque<(usize, Option<usize>, Ctx)> = VecDeque::new();
-        let mut seen: HashSet<(usize, Option<usize>, Ctx)> = HashSet::new();
-        queue.push_back((entry, None, Ctx::default()));
-        seen.insert((entry, None, Ctx::default()));
+        let mut seen = Seen::default();
+        queue.push_back((entry.0, entry.1, Ctx::default()));
+        seen.is_new(entry, &Ctx::default());
         let mut visits = 0usize;
 
         while let Some((file, function, ctx)) = queue.pop_front() {
             visits += 1;
             if visits > MAX_VISITS {
                 self.diagnostics.insert(Diagnostic::warning(
-                    self.facts[entry].path.clone(),
+                    self.facts[entry.0].path.clone(),
                     format!("stopped following includes and calls after {MAX_VISITS} steps; parameters may be missing"),
                 ));
                 break;
@@ -375,35 +615,42 @@ impl<'a> Builder<'a> {
             };
             /* A fact's context: the context the body was reached in, plus
              * the guard sites of this body in force before the fact. */
+            let matters = &self.may_guard[&(file, function)];
             let local = |l: &Ctx| -> Ctx {
                 let mut merged = ctx.within(l);
-                merged.guards.extend(l.after.iter().map(|a| GuardRef {
+                let after = l.after.iter().filter(|a| matters[a.site as usize]);
+                merged.guards.extend(after.map(|a| GuardRef {
                     file: index_u32(file),
                     function: function.map(index_u32),
                     site: a.site,
                     methods: a.methods.clone(),
+                    when: a.when.clone(),
                 }));
                 merged.after.clear();
                 merged
             };
 
-            for read in &body.reads {
+            for read in body.reads.iter().filter(|r| focus.runs(&r.ctx.when)) {
                 let mut read = read.clone();
                 read.ctx = local(&read.ctx);
                 reach.reads.push((read, file));
             }
             for (i, site) in body.sites.iter().enumerate() {
+                if !matters[i] || !focus.runs(&site.ctx.when) {
+                    continue;
+                }
                 reach.sites.push((
                     GuardRef {
                         file: index_u32(file),
                         function: function.map(index_u32),
                         site: index_u32(i),
                         methods: None,
+                        when: Vec::new(),
                     },
                     local(&site.ctx),
                 ));
             }
-            for sink in &body.sinks {
+            for sink in body.sinks.iter().filter(|s| focus.runs(&s.ctx.when)) {
                 reach
                     .sinks
                     .push((sink.clone(), (file, function), local(&sink.ctx)));
@@ -424,7 +671,7 @@ impl<'a> Builder<'a> {
                 ));
             }
 
-            for include in &body.includes {
+            for include in body.includes.iter().filter(|i| focus.runs(&i.ctx.when)) {
                 let site = local(&include.ctx);
                 for (resolved, dispatch) in self.resolve(&include.target, &facts.path, &entry_dir) {
                     self.include_edges.insert((
@@ -456,11 +703,10 @@ impl<'a> Builder<'a> {
                             reach
                                 .included
                                 .push((path.clone(), inner.dispatch.is_some()));
-                            if let Some(&target) = self.by_path.get(path.as_str()) {
-                                let key = (target, None, inner);
-                                if seen.insert(key.clone()) {
-                                    queue.push_back(key);
-                                }
+                            if let Some(&target) = self.by_path.get(path.as_str())
+                                && seen.is_new((target, None), &inner)
+                            {
+                                queue.push_back((target, None, inner));
                             }
                         }
                         Err(message) => {
@@ -473,16 +719,17 @@ impl<'a> Builder<'a> {
                 }
             }
 
-            for call in &body.calls {
-                for (target_file, target_function) in self.resolve_call(&call.name, &closure) {
+            for call in body.calls.iter().filter(|c| focus.runs(&c.ctx.when)) {
+                for (target_file, target_function) in self.resolve_call(&call.name, &focus) {
                     self.call_edges.insert((
                         (file, function),
                         (target_file, Some(target_function)),
                         call.line,
                     ));
-                    let key = (target_file, Some(target_function), local(&call.ctx));
-                    if seen.insert(key.clone()) {
-                        queue.push_back(key);
+                    let inner = local(&call.ctx);
+                    let target = (target_file, Some(target_function));
+                    if seen.is_new(target, &inner) {
+                        queue.push_back((target.0, target.1, inner));
                     }
                 }
             }
@@ -492,7 +739,11 @@ impl<'a> Builder<'a> {
 
     /// The functions a call can run (D24): those defined in a file the
     /// entry includes, or else the only function of that name.
-    fn resolve_call(&self, name: &str, closure: &HashSet<usize>) -> Vec<(usize, usize)> {
+    fn resolve_call(&self, name: &str, focus: &Focus) -> Vec<(usize, usize)> {
+        if let Some((holder, method)) = name.split_once("::") {
+            return self.resolve_method(holder, method, focus);
+        }
+        let closure = &focus.closure;
         let Some(definitions) = self.functions.get(name) else {
             return Vec::new();
         };
@@ -508,6 +759,94 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A method by class (`c`), by the running object (`^c`: the page's
+    /// own class when it extends c) or by loaded property (`@p`).
+    fn resolve_method(&self, holder: &str, method: &str, focus: &Focus) -> Vec<(usize, usize)> {
+        if let Some(property) = holder.strip_prefix('@') {
+            let mut out = Vec::new();
+            match self.classes.properties.get(property) {
+                Some(classes) => {
+                    for class in classes {
+                        out.extend(self.class_method(class, method, focus));
+                    }
+                }
+                None => out.extend(self.class_method(property, method, focus)),
+            }
+            return out;
+        }
+        if let Some(written_in) = holder.strip_prefix('^') {
+            let class = match &focus.class {
+                Some(page) if written_in.is_empty() || self.extends(page, written_in) => page,
+                _ => written_in,
+            };
+            return self.class_method(class, method, focus);
+        }
+        self.class_method(holder, method, focus)
+    }
+
+    fn extends(&self, class: &str, base: &str) -> bool {
+        let mut at = class;
+        for _ in 0..MAX_GUARD_DEPTH {
+            if at == base {
+                return true;
+            }
+            match self.classes.parents.get(at) {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The method a class has or inherits; with several classes of one
+    /// name, the one the page loads or else all of them.
+    fn class_method(&self, class: &str, method: &str, focus: &Focus) -> Vec<(usize, usize)> {
+        let mut at = class;
+        for _ in 0..MAX_GUARD_DEPTH {
+            if let Some(found) = self.functions.get(format!("{at}::{method}").as_str()) {
+                let near: Vec<(usize, usize)> = found
+                    .iter()
+                    .copied()
+                    .filter(|(f, _)| focus.closure.contains(f))
+                    .collect();
+                return if near.is_empty() { found.clone() } else { near };
+            }
+            match self.classes.parents.get(at) {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        Vec::new()
+    }
+
+    /// A call name for people: the function it resolves to, as written.
+    fn shown(&self, name: &str, focus: &Focus) -> String {
+        if !name.contains("::") {
+            return name.to_string();
+        }
+        match self.resolve_call(name, focus).first() {
+            Some(&(f, i)) => self.facts[f].functions[i].shown.clone(),
+            None => name.trim_start_matches(['^', '@']).to_string(),
+        }
+    }
+
+    /// `orange.toml` names a guard by function, or `class::method`.
+    fn config_guard(
+        &self,
+        name: &str,
+        focus: &Focus,
+    ) -> Option<&'a orange_core::config::GuardConfig> {
+        let config = self.project.config;
+        config.guard_for(name).or_else(|| {
+            if !name.contains("::") {
+                return None;
+            }
+            self.resolve_call(name, focus)
+                .iter()
+                .find_map(|(f, i)| config.guard_for(&self.facts[*f].functions[*i].name))
+        })
+    }
+
     /// The guards that guard sites establish, for one method (None: any).
     fn resolve_refs(
         &self,
@@ -516,7 +855,10 @@ impl<'a> Builder<'a> {
         reach: &Reach,
     ) -> Vec<DefVia> {
         let mut out: Vec<DefVia> = Vec::new();
-        for r in refs.iter().filter(|r| applies(r.methods.as_ref(), method)) {
+        for r in refs
+            .iter()
+            .filter(|r| applies(r.methods.as_ref(), method) && reach.focus.runs(&r.when))
+        {
             for item in self.site_defs(
                 r.file as usize,
                 r.function.map(|f| f as usize),
@@ -547,6 +889,7 @@ impl<'a> Builder<'a> {
                 function: function.map(index_u32),
                 site: a.site,
                 methods: a.methods.clone(),
+                when: a.when.clone(),
             })
             .collect();
         self.resolve_refs(&refs, method, reach)
@@ -573,7 +916,7 @@ impl<'a> Builder<'a> {
         match &site.kind {
             SiteKind::Guard(syntax) => {
                 let place = match function {
-                    Some(i) => format!("check in {}()", facts.functions[i].name),
+                    Some(i) => format!("check in {}()", facts.functions[i].shown),
                     None => format!("check in {}", facts.path),
                 };
                 self.guard_defs(syntax, here, reach)
@@ -581,9 +924,14 @@ impl<'a> Builder<'a> {
                     .map(|def| (def, place.clone()))
                     .collect()
             }
-            SiteKind::Call(name) => {
-                let via = format!("{name}() called at {here}");
-                if let Some(config) = self.project.config.guard_for(name) {
+            SiteKind::Call(name) | SiteKind::Before(name) => {
+                let shown = self.shown(name, &reach.focus);
+                let via = if matches!(site.kind, SiteKind::Before(_)) {
+                    format!("{shown}() runs before the page")
+                } else {
+                    format!("{shown}() called at {here}")
+                };
+                if let Some(config) = self.config_guard(name, &reach.focus) {
                     let at = self.function_loc(name, reach).unwrap_or(here);
                     let def = GuardDef {
                         kind: match config.kind {
@@ -597,7 +945,7 @@ impl<'a> Builder<'a> {
                     return vec![(def, format!("{via} (orange.toml)"))];
                 }
                 let mut out = Vec::new();
-                for (target_file, target_function) in self.resolve_call(name, &reach.closure) {
+                for (target_file, target_function) in self.resolve_call(name, &reach.focus) {
                     let id = (target_file, Some(target_function));
                     if stack.contains(&id) || stack.len() >= MAX_GUARD_DEPTH {
                         continue;
@@ -650,8 +998,18 @@ impl<'a> Builder<'a> {
         let body = body_of(&self.facts[file], function);
         body.end_active
             .iter()
-            .filter(|a| a.methods.is_none())
-            .flat_map(|a| self.site_defs(file, function, a.site as usize, reach, stack))
+            .filter(|a| a.methods.is_none() && !a.local && reach.focus.runs(&a.when))
+            .flat_map(|a| {
+                let mut defs = self.site_defs(file, function, a.site as usize, reach, stack);
+                if a.maybe {
+                    /* The body can return before this check (D63). */
+                    for (def, _) in &mut defs {
+                        def.kind = GuardKind::Unknown;
+                        def.roles.clear();
+                    }
+                }
+                defs
+            })
             .collect()
     }
 
@@ -673,7 +1031,7 @@ impl<'a> Builder<'a> {
                 }
                 GuardTest::Unknown => push(GuardKind::Unknown, Vec::new()),
                 GuardTest::Predicate(name) => {
-                    if let Some(config) = self.project.config.guard_for(name) {
+                    if let Some(config) = self.config_guard(name, &reach.focus) {
                         match config.kind {
                             GuardConfigKind::Authn => push(GuardKind::Authn, Vec::new()),
                             GuardConfigKind::Role => push(GuardKind::Role, config.roles.clone()),
@@ -681,7 +1039,7 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let returns: Vec<&GuardTest> = self
-                        .resolve_call(name, &reach.closure)
+                        .resolve_call(name, &reach.focus)
                         .into_iter()
                         .flat_map(|(f, i)| self.facts[f].functions[i].body.returns.iter())
                         .filter(|t| !matches!(t, GuardTest::Predicate(_) | GuardTest::Unknown))
@@ -718,7 +1076,7 @@ impl<'a> Builder<'a> {
 
     /// Where a function is defined, for a guard named in `orange.toml`.
     fn function_loc(&self, name: &str, reach: &Reach) -> Option<Loc> {
-        let (file, index) = *self.resolve_call(name, &reach.closure).first()?;
+        let (file, index) = *self.resolve_call(name, &reach.focus).first()?;
         let facts = &self.facts[file];
         Loc::new(facts.path.clone(), facts.functions[index].line).ok()
     }
@@ -726,7 +1084,7 @@ impl<'a> Builder<'a> {
     /// Every guard that runs for one method, once per guard (PLAN 5.4):
     /// those in force at the end of the handler first (handler_entry),
     /// then those that cover part of it (branch).
-    fn route_guards(&self, entry: usize, reach: &Reach, method: HttpMethod) -> Vec<RouteGuard> {
+    fn route_guards(&self, entry: BodyId, reach: &Reach, method: HttpMethod) -> Vec<RouteGuard> {
         let mut out: Vec<RouteGuard> = Vec::new();
         let add = |def: GuardDef, via: String, scope: GuardScope, out: &mut Vec<RouteGuard>| {
             let seen = out.iter().any(|g| {
@@ -739,7 +1097,7 @@ impl<'a> Builder<'a> {
                 out.push(route_guard(def, via, scope));
             }
         };
-        for (def, via) in self.resolve_actives(entry, None, &reach.end, Some(method), reach) {
+        for (def, via) in self.resolve_actives(entry.0, entry.1, &reach.end, Some(method), reach) {
             add(def, via, GuardScope::HandlerEntry, &mut out);
         }
         for (r, ctx) in &reach.sites {
@@ -790,10 +1148,15 @@ impl<'a> Builder<'a> {
                 line: 1,
             });
             for (j, function) in file.functions.iter().enumerate() {
+                /* A pseudo entry is its function, seen from a page. */
+                if let Some(&own) = function.entry_of.and_then(|o| index.get(&(i, Some(o)))) {
+                    index.insert((i, Some(j)), own);
+                    continue;
+                }
                 index.insert((i, Some(j)), functions.len());
                 functions.push(FunctionInfo {
                     file: file.path.clone(),
-                    name: function.name.clone(),
+                    name: function.shown.clone(),
                     line: function.line,
                 });
             }
@@ -952,7 +1315,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|method| {
                 let (params, body) = self.params_for(method, reach, &values);
-                let guards = self.route_guards(entry, reach, method);
+                let guards = self.route_guards((entry, None), reach, method);
                 let sinks = self.route_sinks(reach, method, &guards);
                 let flows = route_flows(&hits, method);
                 Route {
@@ -970,9 +1333,111 @@ impl<'a> Builder<'a> {
                     sinks,
                     bypass: bypass.cloned(),
                     flows,
+                    group: None,
                 }
             })
             .collect()
+    }
+
+    /// The routes of one page function: each address and method (D65).
+    fn page_routes(&self, entry: &Entry, reach: &Reach, fw: &FwCx<'_>) -> Vec<Route> {
+        let facts = &self.facts[entry.file];
+        let function = &facts.functions[entry.function];
+        let mut values: HashMap<&InputRef, Vec<String>> = HashMap::new();
+        for (input, list) in &reach.dispatches {
+            let slot = values.entry(input).or_default();
+            for value in list {
+                if !slot.contains(value) {
+                    slot.push(value.clone());
+                }
+            }
+        }
+        let numeric = |key: &str| {
+            reach.reads.iter().any(|(r, _)| {
+                r.integer && r.input.container == Container::Path && r.input.key == key
+            })
+        };
+        let highest = reach
+            .reads
+            .iter()
+            .filter(|(r, _)| r.input.container == Container::Path)
+            .filter_map(|(r, _)| r.input.key.strip_prefix('#')?.parse::<usize>().ok())
+            .filter(|n| *n <= MAX_SEGMENTS)
+            .max()
+            .unwrap_or(0);
+        let evidence = Loc::new(facts.path.clone(), function.line).ok();
+
+        let mut out = Vec::new();
+        for address in &entry.addresses {
+            /* `$this->uri->segment(4)` past the end is an argument too. */
+            let mut path = address.path.clone();
+            let mut params = address.params.clone();
+            let mut length = path.split('/').filter(|p| !p.is_empty()).count();
+            while length < highest {
+                length += 1;
+                let name = format!("segment{length}");
+                path = format!("{}/{{{name}}}", path.trim_end_matches('/'));
+                params.push(mvc::PathParam {
+                    name,
+                    integer: false,
+                });
+            }
+            let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+            for param in &mut params {
+                let place = format!("{{{}}}", param.name);
+                let at = parts.iter().position(|p| *p == place);
+                param.integer |=
+                    numeric(&param.name) || at.is_some_and(|i| numeric(&format!("#{}", i + 1)));
+            }
+            let methods = match address.only {
+                Some(m) => vec![m],
+                None => methods(reach),
+            };
+            for method in methods {
+                let (others, body) = self.params_for(method, reach, &values);
+                let mut list: Vec<Parameter> = params
+                    .iter()
+                    .filter_map(|p| {
+                        Some(Parameter {
+                            name: p.name.clone(),
+                            location: ParamIn::Path,
+                            ty: if p.integer { "integer" } else { "string" }.to_string(),
+                            required: true,
+                            values: Vec::new(),
+                            evidence: evidence.clone()?,
+                        })
+                    })
+                    .collect();
+                list.extend(others);
+                let mut guards =
+                    self.route_guards((entry.file, Some(entry.function)), reach, method);
+                let mut sinks = self.route_sinks(reach, method, &guards);
+                for guard in &entry.guards {
+                    for sink in &mut sinks {
+                        sink.guarded_by.push(guards.len());
+                    }
+                    guards.push(guard.clone());
+                }
+                out.push(Route {
+                    method,
+                    path: path.clone(),
+                    pack: fw.profile().pack.clone().unwrap_or_default(),
+                    handler: Handler {
+                        file: facts.path.clone(),
+                        line: function.line,
+                        function: function.shown.clone(),
+                    },
+                    params: list,
+                    body,
+                    guards,
+                    sinks,
+                    bypass: None,
+                    flows: Vec::new(),
+                    group: Some(entry.controller_file.clone()),
+                });
+            }
+        }
+        out
     }
 
     /// The sinks reached for one method, each with the enforced guards
@@ -1009,7 +1474,7 @@ impl<'a> Builder<'a> {
                 callee: sink.callee.clone(),
                 at,
                 function: match function {
-                    Some(i) => facts.functions[*i].name.clone(),
+                    Some(i) => facts.functions[*i].shown.clone(),
                     None => "<file>".to_string(),
                 },
                 state_changing: sink.state_changing,
@@ -1054,12 +1519,15 @@ impl<'a> Builder<'a> {
                 Container::Request if has_body => ParamIn::Form,
                 Container::Request => ParamIn::Query,
                 Container::Form | Container::File | Container::Json => continue,
+                /* Path parameters come from the address (D65). */
+                Container::Path => continue,
             };
             let optional = read.optional || read.ctx.dispatch.is_some();
             let key = (read.input.key.clone(), location);
             match merged.get_mut(&key) {
                 Some(param) => {
-                    param.required &= !optional;
+                    param.required =
+                        read.must || rules_ask(reach, &read.input) || (param.required && !optional);
                     if read.integer {
                         param.ty = "integer".to_string();
                     }
@@ -1145,6 +1613,11 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// A validation rule asks for the field (D65).
+fn rules_ask(reach: &Reach, input: &InputRef) -> bool {
+    reach.reads.iter().any(|(r, _)| r.must && r.input == *input)
+}
+
 /// The methods an endpoint answers (D23).
 fn methods(reach: &Reach) -> Vec<HttpMethod> {
     let mut negative = Vec::new();
@@ -1222,7 +1695,7 @@ impl Program for TaintProgram<'_, '_> {
     }
 
     fn resolve_call(&self, name: &str) -> Vec<FnId> {
-        self.builder.resolve_call(name, &self.reach.closure)
+        self.builder.resolve_call(name, &self.reach.focus)
     }
 
     fn resolve_include(
@@ -1271,6 +1744,7 @@ fn route_flows(hits: &[FlowHit], method: HttpMethod) -> Vec<Flow> {
             TaintContainer::Json if body_allowed => ParamIn::Json,
             TaintContainer::Request if has_body => ParamIn::Form,
             TaintContainer::Request => ParamIn::Query,
+            TaintContainer::Path => ParamIn::Path,
             TaintContainer::Form | TaintContainer::File | TaintContainer::Json => continue,
         };
         let (Ok(at), Ok(source_at)) = (
@@ -1338,6 +1812,9 @@ fn route_flows(hits: &[FlowHit], method: HttpMethod) -> Vec<Flow> {
 
 /// How deep guard summaries follow calls and includes.
 const MAX_GUARD_DEPTH: usize = 32;
+
+/// Address parts read by number beyond this are not added to a path.
+const MAX_SEGMENTS: usize = 12;
 
 fn index_u32(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)

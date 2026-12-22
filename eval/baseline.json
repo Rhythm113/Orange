@@ -1,5 +1,69 @@
 {
   "apps": {
+    "php-codeigniter3/campus": {
+      "rules": {
+        "BAC-1": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-2": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-3": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-4": {
+          "seeded": 4,
+          "found": 4,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-5": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        }
+      },
+      "classes": {
+        "broken_access_control": {
+          "seeded": 8,
+          "found": 8,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        }
+      },
+      "endpoint_recall": 1.0,
+      "endpoint_precision": 1.0,
+      "param_recall": 1.0,
+      "auth_accuracy": 1.0
+    },
     "php-plain/shop": {
       "rules": {
         "BAC-1": {

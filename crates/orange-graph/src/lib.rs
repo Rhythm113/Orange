@@ -144,6 +144,7 @@ mod tests {
             sinks: Vec::new(),
             bypass: None,
             flows: Vec::new(),
+            group: None,
         }
     }
 

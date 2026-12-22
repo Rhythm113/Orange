@@ -19,7 +19,9 @@ php = ["dep:tree-sitter-php"]
 
 [dependencies]
 orange-core.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tree-sitter.workspace = true
 tree-sitter-php = { workspace = true, optional = true }
 

@@ -6,12 +6,11 @@
 
 Author: Rhythm113
 
-Status: Phase 3 (taint and all graph-only candidates) is done 2026-12-23 (results 8.8), not
-committed yet. With it came the simple usage the user asked for, `orange audit`, `orange.cmd` and
-`dev.cmd` (D58, D59), and a sample audit of the production projects (D60, 8.9). Phase 2 is
-committed locally as 72c696e, Phase 1 as a14db39, Phase 0 as 01b6128; there is no remote and
-nothing is pushed. Next is the CodeIgniter 3 pack, Phases 3b and 3c (D61, criteria in 8.10 and
-8.11), before Phase 4. Decisions D1 to D61 are in section 14. Next free decision number: D62.
+Status: Phase 3b (CodeIgniter 3: pages, parameters and access, found without an option) is done
+2026-12-23 (results at the end of 8.10) and committed locally. Phase 3 is committed as b8d388e,
+Phase 2 as 72c696e, Phase 1 as a14db39, Phase 0 as 01b6128; there is no remote and nothing is pushed.
+Next is Phase 3c, the data-flow findings on CodeIgniter code (criteria in 8.11), before Phase 4.
+Decisions D1 to D67 are in section 14. Next free decision number: D68.
 
 ## 1. Goals
 
@@ -1262,12 +1261,63 @@ page functions, 2,646 `$this->input` reads, 2,879 `load->view`, 194 `load->model
 
 | # | Criterion | How it is checked | Who |
 |---|-----------|-------------------|-----|
-| AC3b.1 | A project with `application/controllers` is read by the new pack; `orange audit` no longer says it was not checked, and php-plain does not claim the same files twice | tests on the fixture and on `php-plain/shop` | Agent |
+| AC3b.1 | The framework is detected with no option, at the scan root or in a sub-folder (D62). A CodeIgniter 3 project is read by the new pack; `orange audit` no longer says it was not checked, and php-plain does not claim the same files twice | tests on the fixture and on `php-plain/shop` | Agent |
 | AC3b.2 | Every public controller method is an endpoint with the right path: sub-folders, default controller and `index`, `routes.php` (`(:num)`, `(:any)`, regular expressions), method arguments as path parameters, REST `_get` and `_post` names, inherited methods. Private, protected and `_` methods, constructors and direct file requests are not | fixture `php-codeigniter3/campus` with a hand-written `expected.yaml`: 100% endpoint recall and precision | Agent |
 | AC3b.3 | Parameters from `$this->input`, `$this->uri`, superglobals and form validation rules, also through helpers, models and libraries | same: 100% parameter recall | Agent |
 | AC3b.4 | Access checks in the constructor, a base controller, the method, a helper or an active hook are found; a hook that is commented out is not | same: 100% auth accuracy, with a look-alike for each | Agent |
 | AC3b.5 | BAC-1 to BAC-5 work on the new endpoints | seeded cases and look-alikes in the fixture | Agent |
 | AC3b.6 | All Phase 1 to 3 results hold; both production projects scan in under 10 s each; counts are recorded | full suite, eval baseline, audit rerun | Agent |
+
+#### Results (2026-12-23)
+
+Built:
+
+- `orange-lang/src/framework.rs` and `frameworks/*.toml`: the harness and six profiles (D62, D64).
+  Only `codeigniter3` has a pack; CodeIgniter 4, Laravel, Symfony, WordPress and Django are named.
+- `php/facts/fw.rs`: framework calls read through the profile and lowered to the facts plain PHP
+  already gives. `php/mvc.rs`: controllers, addresses and one pseudo entry per page (hooks,
+  autoloaded libraries, constructor, page function). `php/routes.rs` resolves `$this->` calls, loaded
+  models and libraries, and inherited methods.
+- `orange audit` names the framework and says what was read and what was not.
+- Fixture `php-codeigniter3/campus` (50 scanned files, 48 endpoints, 8 seeded access issues, 9 look-alikes).
+
+| # | Result | Evidence |
+|---|--------|----------|
+| AC3b.1 | met | root and sub-folder tests; `legacy/` of the same app goes to php-plain, 50 files listed once |
+| AC3b.2 | met | `orange eval fixtures`: 48 of 48 endpoints, none extra. In the production projects the page functions agree with PHP's own tokenizer: 1,753 of 1,785, and the 32 others are no pages (28 REST methods without a method suffix, 4 abstract); 1 more is an inherited page the tokenizer count leaves out |
+| AC3b.3 | met | 100% parameter recall; type, place and required compared field by field by the test |
+| AC3b.4 | met | 100% auth accuracy; 10 mutation tests change one thing in a copy and check that the result changes |
+| AC3b.5 | met | 8 of 8 seeded issues, 0 of 9 look-alikes |
+| AC3b.6 | met | `ci/ci.sh all` passes: 93 tests, both apps against the baseline; audits take 2.8 s and 3.4 s |
+
+Production projects, by counts (D31):
+
+| | Project A | Project B |
+|---|---|---|
+| Endpoints (of them CodeIgniter) | 971 (966) | 1,415 (1,411) |
+| Page functions | 700 | 1,054 |
+| Parameters | 2,739 | 2,514 |
+| Login needed / open / unknown | 526 / 432 / 8 | 0 / 10 / 1,401 |
+| Candidates | 24 BAC-2 (2 places) | 0 |
+
+What these numbers do not say:
+
+- Project B is "unknown" almost everywhere for a good reason: one hook guards every page and reads
+  its list of open pages from a file that is not in this copy. With that file the list itself would
+  still have to be read; that is not built.
+- "Open" in project A is an upper bound. 66 open page functions test the session somewhere; many
+  only choose a layout with it, but some do all their work in the good branch and show a message in
+  the other, which Orange does not count as a guard.
+- The 2 places in project A are a log file written before the role check, after the login check:
+  true to the rule, harmless in practice.
+- The settings file is missing in both copies; Orange then takes hooks as switched on and says so.
+- The fixture has no live proof (D62).
+
+Found and fixed on the way: the walk took 21 s on project B and stopped at its step limit for 10
+entries. It now skips visits that add nothing and calls that cannot lead to a check, with the same
+output. A last `if` that ends the request was read as a role check without roles; it gave 16 false
+BAC-2 candidates in project B and 4 pages wrongly shown as protected in project A. The answer key
+was not changed. `eval/baseline.json` gained the campus app; the shop numbers are the same.
 
 ### 8.11 Phase 3c - findings on CodeIgniter code (D61)
 
@@ -1704,6 +1754,27 @@ Rules Phase 3 implements, taken by the agent at the start of the phase, open to 
   because Orange finds nothing in the user's own projects without it and the D60 audit gives it an
   answer key. It is two phases, 3b (pages, parameters, access) and 3c (findings), so the later phases
   keep their numbers.
+- D62. (answered 2026-12-23) Orange detects the framework itself and keeps a pseudo structure of it,
+  instead of using the real framework: each framework is a profile file (`orange-lang/frameworks/
+  *.toml`) that says how to recognise it, where its pages, views and settings are, the order a request
+  runs in, and what its own calls mean. No framework is downloaded. The cost: the CodeIgniter fixture
+  is not proven by live requests, because a stand-in written here would only prove itself.
+- D63. (made while planning 3b, tell me if it should change) The profile feeds the graph Orange already
+  has. For each page function a pseudo entry is built: hooks, then the constructor, then the function.
+  Framework calls become the facts plain PHP already gives (a request read, a session test, an
+  include, a query, the end of the request), so guards, roles and BAC-1 to BAC-5 are not written twice.
+  What a profile cannot say in data (how CodeIgniter turns addresses into classes) is code.
+- D64. (same) A profile without a pack is still useful: the framework is named and the report says it
+  was not checked. This replaces the list in `orange audit`.
+- D65. (same) One endpoint per page function and method. Its path is the `routes.php` address when
+  there is one, else folder/class/function; every function argument is a path parameter.
+  `$this->input` values are optional unless a validation rule says `required`.
+- D66. (made while building 3b, tell me if it should change) A check that code may skip, after an
+  early `return` under a condition Orange cannot read, is an `unknown` guard, never a login. A
+  false "protected" hides a hole; "unknown" asks a person.
+- D67. (same) In framework code a session value names a role only when its key speaks of roles;
+  numbers are written with their key (`usertype=5`). Other keys prove a login, except those of a
+  visitor who has none yet (captcha, error, language, one-time code).
 
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
@@ -1724,9 +1795,9 @@ All answered on 2026-12-22:
 - Phase 1: answered, D16 to D19.
 - Before Phase 2: whether a CodeIgniter 3 pack comes first - answered, D36 (keep the order). Reopened after
   the D60 audit and answered the other way, D61.
-- Before Phase 3b: may the fixture use the official CodeIgniter 3.1.13 release, so its seeded cases
-  are proven by live requests as in AC3.7, or is it checked statically only? Open.
-- Before Phase 3b: is Phase 3 committed first, so the new pack starts from a clean tree? Open.
+- Before Phase 3b: may the fixture use the official CodeIgniter 3.1.13 release for live proofs -
+  answered, D62: no, detect the framework and keep a pseudo structure of it.
+- Before Phase 3b: is Phase 3 committed first - answered: yes, committed locally as b8d388e.
 - Phase 2: answered, D37 to D40.
 - Phase 3: answered, D48 to D51.
 - Phase 5: default model per provider; whether Bedrock must also serve non-Claude models (that

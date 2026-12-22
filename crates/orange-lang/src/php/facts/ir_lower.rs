@@ -924,6 +924,7 @@ fn convert(container: super::Container) -> Container {
         super::Container::Header => Container::Header,
         super::Container::Json => Container::Json,
         super::Container::Request => Container::Request,
+        super::Container::Path => Container::Path,
     }
 }
 
