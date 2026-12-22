@@ -13,47 +13,77 @@ project's source code and writes two files:
 
 Part 2 (not here) runs against the server and verifies each candidate.
 
+## Use it (no programming needed)
+
+On Windows, in this folder:
+
+1. Drag the project folder you want to check onto `orange.cmd`
+   (or double-click `orange.cmd` and paste the folder path).
+2. Wait a few seconds. The report opens in your browser.
+3. Read it from the top: what was found, where, what it means, how to fix it.
+
+The first run builds Orange, which takes a few minutes and needs Rust (see
+"For developers"). Orange only reads the project: it changes nothing in it,
+attacks nothing and sends nothing anywhere.
+
+The report always counts every kind of problem, "Running code on the server
+(RCE)" first, even when the count is zero. If it says **"What was not
+checked"**, take that seriously: no findings there does not mean safe.
+
+On Linux or macOS, or from a terminal:
+
+```bash
+cargo run --release -p orange-cli -- audit path/to/project --open
+```
+
+Results go to `orange-out/<project name>/`:
+
+| File | For |
+|------|-----|
+| `report.html` | people: the findings in plain words |
+| `orange-plan.yaml` | tools: every finding with its evidence and checks |
+| `openapi.yaml` | tools: every page and parameter found |
+
 ## State
 
-Phase 2 of 10 is done: for plain PHP projects (no framework), `orange scan`
-finds every endpoint, its methods, parameters, login and role checks, and
-writes them to both files. It follows includes and functions, understands
-front controllers (`index.php?page=x`), and skips include-only files, guarded
-files, folders a `.htaccess` denies, and `vendor/` and `node_modules/`. Each
-endpoint says whether it needs a login, which roles pass, and through which
-guards; five access-control rules (BAC-1 to BAC-5) report broken checks.
-Injection findings come in Phase 3. The full plan, decisions and results are in
-[docs/PLAN.md](docs/PLAN.md).
+Phases 0 to 3 of 10 are done: for plain PHP projects (no framework) Orange
+finds every page, its parameters, its login and role checks, and these
+problems: code and command execution (RCE), SQL injection, script injection
+(XSS), path traversal, unsafe deserialization, open redirects, access to other
+users' records (IDOR) and broken access checks. On the test shop it finds all
+23 seeded problems and flags none of the 30 safe look-alikes, and each of the
+23 was confirmed with a live request in Docker. The full plan, decisions and
+results are in [docs/PLAN.md](docs/PLAN.md).
 
-## Quick start
+## For developers
 
 Needs the Rust toolchain named in `rust-toolchain.toml` and a C compiler. The
-`openapi` CI stage also needs Node 22.13 or later and npm.
+`openapi` stage also needs Node 22.13 or later and npm; `proofs` needs Docker.
+On Windows, one word does each job:
 
-```bash
-cargo run -p orange-cli -- scan fixtures/php-plain/shop --out orange-out --no-llm
-```
+| Command | What it does |
+|---------|--------------|
+| `dev fix` | formats the code and rewrites the generated schema |
+| `dev quick` | format check, lint and tests |
+| `dev check` | every CI stage; run this before a commit |
+| `dev proofs` | starts the test shop in Docker and proves every finding |
+| `dev release` | builds the `orange.exe` that `orange.cmd` uses |
 
-```bash
-cargo run -p orange-cli -- scan path/to/project --web-root public --out orange-out --no-llm
-```
+In PowerShell write `.\dev check`. On Linux and macOS use `bash ci/ci.sh` with
+a stage name (`all` when none is given).
 
-```bash
-cargo run -p orange-cli -- graph fixtures/php-plain/shop --dump dot --out shop.dot
-```
+The other commands of `orange`:
 
-```bash
-cargo run -p orange-cli -- schema
-```
-
-```bash
-bash ci/ci.sh all
-```
+| Command | What it does |
+|---------|--------------|
+| `orange scan DIR --out OUT` | only the two YAML files; `--explain` says for every file why it is a page or not |
+| `orange graph DIR --dump dot` | the code graph, as DOT or JSON |
+| `orange eval fixtures` | scores Orange against the known answers of the fixtures |
+| `orange schema` | the JSON Schema of `orange-plan.yaml` |
 
 Without `--web-root`, the scan root is the web root, unless it has no PHP file
 of its own and exactly one of `public/`, `public_html/`, `htdocs/`, `www/`
-does. `--include-vendor` reads `vendor/` and `node_modules/` too. `--explain`
-prints, for every source file, whether it is an endpoint and why not.
+does. `scan --include-vendor` reads `vendor/` and `node_modules/` too.
 
 An optional `orange.toml` in the scan root names roles and guard functions
 that the heuristics cannot read:
@@ -73,11 +103,12 @@ roles = ["staff"]
 
 - Plain PHP only. Framework routing (CodeIgniter, Laravel) and Python and
   JavaScript come in later phases; on a framework app this pack finds only the
-  standalone PHP files.
+  standalone PHP files, and the report says so.
 - Guards are read from session checks, credential checks, functions and
   includes. A check Orange cannot read gives `auth.required: unknown`; name it
-  in `orange.toml`. Ownership checks are Phase 3.
-- Only access-control candidates so far; injection classes are Phase 3.
+  in `orange.toml`.
+- IDOR findings always need a person: without the LLM layer Orange cannot tell
+  whether a record belongs to the user.
 - Class methods and method calls are not followed; `match` is not read as a
   front-controller dispatch.
 - `.htaccess` deny rules are honoured as Apache would; on nginx those files are
@@ -90,9 +121,10 @@ roles = ["staff"]
 |------|------|
 | `crates/orange-core` | plan and OpenAPI types, ids, YAML writer |
 | `crates/orange-lang` | language packs behind one trait (tree-sitter) |
-| `crates/orange-graph` | code graph and analysis (from Phase 2) |
+| `crates/orange-graph` | code graph, access rules and findings |
 | `crates/orange-llm` | LLM layer (from Phase 5) |
 | `crates/orange-cli` | the `orange` command |
 | `schemas/` | JSON Schema of the plan, vendored OpenAPI 3.1 schema |
 | `fixtures/` | projects the tests scan |
 | `ci/ci.sh` | the CI stages, also run locally |
+| `orange.cmd`, `dev.cmd` | the Windows shortcuts for using and developing Orange |

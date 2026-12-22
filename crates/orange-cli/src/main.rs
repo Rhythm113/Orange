@@ -4,10 +4,13 @@
  *
  * The `orange` command (PLAN 4.5). Exit codes: 0 done, 1 bad usage or
  * input, 2 finished with unresolved items (from Phase 6), 3 internal
- * error. Everything a person reads goes to stderr; stdout carries only
- * what was asked for (the schema, a graph dump).
+ * error, 4 `orange eval` found a regression against its baseline.
+ * Everything a person reads goes to stderr; stdout carries only what was
+ * asked for (the schema, a graph dump, an eval report).
  */
 
+mod audit;
+mod eval;
 mod githead;
 mod scan;
 
@@ -25,6 +28,8 @@ enum DumpFormat {
 
 const EXIT_USAGE: u8 = 1;
 const EXIT_INTERNAL: u8 = 3;
+/// `orange eval --baseline`: a number is worse than the baseline (D57).
+const EXIT_REGRESSION: u8 = 4;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -39,6 +44,20 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Check a project and write a report in plain words (start here)
+    Audit {
+        /// Folder of the project to check
+        dir: PathBuf,
+        /// Folder for the results (default: orange-out/<project name>)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Open the report in the browser when done
+        #[arg(long)]
+        open: bool,
+        /// Folder inside DIR that URLs start from (default: found automatically)
+        #[arg(long, value_name = "DIR")]
+        web_root: Option<String>,
+    },
     /// Scan a project and write openapi.yaml and orange-plan.yaml
     Scan {
         /// Root folder of the project to scan
@@ -76,6 +95,20 @@ enum Command {
         #[arg(long)]
         include_vendor: bool,
     },
+    /// Score the plans of fixture apps against their expected.yaml
+    Eval {
+        /// A fixture app, or a folder of them (each with an expected.yaml)
+        dir: PathBuf,
+        /// Fail with exit code 4 when a number is worse than this baseline
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        /// Write this run's numbers as the new baseline
+        #[arg(long)]
+        write_baseline: Option<PathBuf>,
+        /// Print the report as JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the JSON Schema of orange-plan.yaml
     Schema {
         /// Write the schema to this file instead of stdout
@@ -96,6 +129,39 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
+        Command::Audit {
+            dir,
+            out,
+            open,
+            web_root,
+        } => {
+            let options = scan::Options {
+                out: out.unwrap_or_else(|| audit::default_out(&dir)),
+                root: dir,
+                web_root,
+                include_vendor: false,
+                explain: false,
+                quiet: true,
+            };
+            match audit::run(&options) {
+                Ok(done) => {
+                    eprintln!("{}", done.summary);
+                    eprintln!("  report: {}", done.report.display());
+                    if open && !audit::open(&done.report) {
+                        eprintln!("  could not open a browser; open the report file yourself");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::from(if error.is_usage() {
+                        EXIT_USAGE
+                    } else {
+                        EXIT_INTERNAL
+                    })
+                }
+            }
+        }
         Command::Scan {
             dir,
             out,
@@ -116,6 +182,7 @@ fn main() -> ExitCode {
                 web_root,
                 include_vendor,
                 explain,
+                quiet: false,
             };
             match scan::run(&options) {
                 Ok(summary) => {
@@ -153,6 +220,7 @@ fn main() -> ExitCode {
                 web_root,
                 include_vendor,
                 explain: false,
+                quiet: false,
             };
             let outcome = match scan::analyse(&options) {
                 Ok(outcome) => outcome,
@@ -187,6 +255,53 @@ fn main() -> ExitCode {
                     }
                 },
             }
+        }
+        Command::Eval {
+            dir,
+            baseline,
+            write_baseline,
+            json,
+        } => {
+            let report = match eval::run(&dir) {
+                Ok(report) => report,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::from(if error.is_usage() {
+                        EXIT_USAGE
+                    } else {
+                        EXIT_INTERNAL
+                    });
+                }
+            };
+            if json {
+                print!("{}", eval::baseline_text(&report));
+            } else {
+                print!("{}", eval::render(&report));
+            }
+            if let Some(path) = write_baseline
+                && let Err(error) = std::fs::write(&path, eval::baseline_text(&report))
+            {
+                eprintln!("error: cannot write {}: {error}", path.display());
+                return ExitCode::from(EXIT_USAGE);
+            }
+            if let Some(path) = baseline {
+                let base = match eval::read_baseline(&path) {
+                    Ok(base) => base,
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        return ExitCode::from(EXIT_USAGE);
+                    }
+                };
+                let worse = eval::regressions(&report, &base);
+                if !worse.is_empty() {
+                    for line in &worse {
+                        eprintln!("regression: {line}");
+                    }
+                    return ExitCode::from(EXIT_REGRESSION);
+                }
+                eprintln!("eval: no regression against {}", path.display());
+            }
+            ExitCode::SUCCESS
         }
         Command::Schema { out } => {
             let text = orange_core::emit::plan_json_schema_text();

@@ -77,3 +77,30 @@ function set_email($db, $userId, $email)
     mysqli_stmt_bind_param($stmt, 'si', $email, $userId);
     mysqli_stmt_execute($stmt);
 }
+
+function find_product($db, $id)
+{
+    $id = mysqli_real_escape_string($db, $id);
+    $res = mysqli_query($db, "SELECT id, name FROM products WHERE id = " . $id);
+    return mysqli_fetch_assoc($res);
+}
+
+function find_by_sku($db, $sku)
+{
+    $res = mysqli_query($db, "SELECT id, name FROM products WHERE sku = '" . mysqli_real_escape_string($db, $sku) . "'");
+    return mysqli_fetch_assoc($res);
+}
+
+function get_order($db, $id)
+{
+    $res = mysqli_query($db, 'SELECT * FROM orders WHERE id = ' . $id);
+    return mysqli_fetch_assoc($res);
+}
+
+function get_order_for_user($db, $id, $userId)
+{
+    $stmt = mysqli_prepare($db, 'SELECT * FROM orders WHERE id = ? AND user_id = ?');
+    mysqli_stmt_bind_param($stmt, 'ii', $id, $userId);
+    mysqli_stmt_execute($stmt);
+    return mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
+}

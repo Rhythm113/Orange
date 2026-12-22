@@ -1,12 +1,11 @@
 # Orange fixture php-plain/shop - ground truth (PLAN 8.1, 8.5)
 # Author: Rhythm113
 #
-# The endpoints, methods, parameters and access a careful reader finds in
-# this code. "required" and "type" follow D25, "values" D16, methods D23,
+# The endpoints, methods, parameters, access and seeded issues a careful
+# reader finds in this code. "required" and "type" follow D25, "values" D16, methods D23,
 # the endpoint rules D22 and D39, auth and roles D42 and D44. "vulns" are
-# the seeded access-control issues (rule must fire), "safe" their
-# look-alikes (rule must not fire). Injection issues and their safe
-# look-alikes are added in Phase 3.
+# the seeded issues (rule must fire), "safe" their look-alikes (rule must
+# not fire); taint rules follow D52 to D56.
 #
 # Written by hand before the analysis it checks. When the analysis and this
 # file disagree, the analysis is checked against the code first; this file
@@ -14,7 +13,7 @@
 # in the phase results.
 
 web_root: public
-files_scanned: 28
+files_scanned: 48
 warnings: 0
 
 endpoints:
@@ -164,6 +163,145 @@ endpoints:
       - {name: user_id, in: form, type: integer, required: true}
       - {name: email, in: form, type: string, required: true}
 
+  - method: GET
+    path: /debug.php
+    auth: {required: false, roles: [anonymous]}
+    params: []
+
+  - method: POST
+    path: /debug.php
+    body: application/x-www-form-urlencoded
+    auth: {required: false, roles: [anonymous]}
+    params: []
+
+  - method: GET
+    path: /debug_safe.php
+    auth: {required: false, roles: [anonymous]}
+    params: []
+
+  - method: POST
+    path: /debug_safe.php
+    body: application/x-www-form-urlencoded
+    auth: {required: false, roles: [anonymous]}
+    params: []
+
+  - method: GET
+    path: /tools/ping.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: host, in: query, type: string, required: false}
+
+  - method: GET
+    path: /tools/ping_safe.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: host, in: query, type: string, required: false}
+
+  - method: GET
+    path: /tools/calc.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: expr, in: query, type: string, required: false}
+
+  - method: GET
+    path: /tools/calc_safe.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: a, in: query, type: string, required: false}
+
+  - method: GET
+    path: /files/view.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: name, in: query, type: string, required: false}
+
+  - method: GET
+    path: /files/show.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: doc, in: query, type: string, required: false}
+
+  - method: GET
+    path: /files/manual.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: doc, in: query, type: string, required: false}
+
+  - method: GET
+    path: /api/import.php
+    auth: {required: false, roles: [anonymous]}
+    params: []
+
+  - method: POST
+    path: /api/import.php
+    body: application/x-www-form-urlencoded
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: payload, in: form, type: string, required: true}
+
+  - method: GET
+    path: /api/import_json.php
+    auth: {required: false, roles: [anonymous]}
+    params: []
+
+  - method: POST
+    path: /api/import_json.php
+    body: application/x-www-form-urlencoded
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: payload, in: form, type: string, required: true}
+
+  - method: GET
+    path: /prefs.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: prefs, in: cookie, type: string, required: false}
+
+  - method: GET
+    path: /prefs_safe.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: prefs, in: cookie, type: string, required: false}
+
+  - method: GET
+    path: /out.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: url, in: query, type: string, required: true}
+
+  - method: GET
+    path: /go.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: to, in: query, type: string, required: false}
+
+  - method: GET
+    path: /product.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: id, in: query, type: string, required: false}
+      - {name: sku, in: query, type: string, required: false}
+      - {name: back, in: query, type: string, required: false}
+      - {name: q, in: query, type: string, required: false}
+
+  - method: GET
+    path: /reports/monthly.php
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: month, in: query, type: string, required: false}
+
+  - method: GET
+    path: /account/order.php
+    auth: {required: true, roles: [admin, authenticated]}
+    params:
+      - {name: id, in: query, type: integer, required: false}
+
+  - method: GET
+    path: /account/my_order.php
+    auth: {required: true, roles: [admin, authenticated]}
+    params:
+      - {name: id, in: query, type: integer, required: false}
+
 # PHP files under the web root that are not endpoints, and why (D22, D16).
 not_endpoints:
   - {file: public/pages/home.php, reason: dispatch_target}
@@ -180,16 +318,56 @@ skipped:
   - public/vendor/acme/widget/src/Widget.php
   - public/node_modules/demo/demo.php
 
-# Seeded access-control issues: the rule must fire on this endpoint.
+# Seeded issues: the rule must fire on this endpoint, for this source
+# parameter when one is given.
 vulns:
+  - {rule: SQLI-1, endpoint: GET /api/orders.php, param: status, why: "concatenated into a quoted string in list_orders()"}
+  - {rule: SQLI-1, endpoint: GET /export.php, param: status, why: "same helper, second endpoint"}
+  - {rule: SQLI-1, endpoint: POST /admin/users.php, param: role, why: "concatenated in set_role()"}
+  - {rule: SQLI-1, endpoint: GET /reports/monthly.php, param: month, why: "used by an included query file"}
+  - {rule: XSS-1, endpoint: GET /index.php, param: q, why: "echoed by the included search page"}
+  - {rule: XSS-1, endpoint: POST /debug.php, param: "*", why: "every posted field echoed (D50)"}
+  - {rule: RCE-1, endpoint: GET /tools/ping.php, param: host, why: "shell_exec with the host appended"}
+  - {rule: RCE-1, endpoint: GET /tools/calc.php, param: expr, why: "eval of the expression"}
+  - {rule: PATH-1, endpoint: GET /download.php, param: name, why: "readfile of the name under files/"}
+  - {rule: PATH-1, endpoint: GET /files/show.php, param: doc, why: "file read through the read_doc() helper"}
+  - {rule: DESER-1, endpoint: POST /api/import.php, param: payload, why: "unserialize of the payload"}
+  - {rule: DESER-1, endpoint: GET /prefs.php, param: prefs, why: "unserialize of a cookie"}
+  - {rule: REDIR-1, endpoint: POST /login.php, param: next, why: "redirect to next after login"}
+  - {rule: REDIR-1, endpoint: GET /out.php, param: url, why: "redirect to any url"}
+  - {rule: CTX-1, endpoint: GET /product.php, param: id, why: "string escaping used for a number"}
+  - {rule: CTX-1, endpoint: GET /product.php, param: back, why: "HTML encoding in an href"}
+  - {rule: IDOR-1, endpoint: GET /index.php, param: id, why: "invoice by id behind a login check only"}
+  - {rule: IDOR-1, endpoint: GET /account/order.php, param: id, why: "order by id behind a login check only"}
   - {rule: BAC-1, endpoint: GET /export.php, why: "login check redirects without exit"}
   - {rule: BAC-2, endpoint: POST /admin/delete_user.php, why: "DELETE runs before require_admin()"}
   - {rule: BAC-3, endpoint: POST /account/email.php, why: "UPDATE with no guard; both siblings guarded"}
   - {rule: BAC-4, endpoint: GET /admin/stats.php, why: "admin page with a login check only"}
   - {rule: BAC-5, endpoint: GET /pages/invoice.php, why: "guarded only in the front controller"}
 
-# Look-alikes: the rule must not fire on this endpoint.
+# Look-alikes: the rule must not fire on this endpoint (for this
+# parameter when one is given).
 safe:
+  - {rule: SQLI-1, endpoint: GET /pages/invoice.php, param: id, why: "cast to int"}
+  - {rule: SQLI-1, endpoint: GET /admin/users.php, param: p, why: "cast to int"}
+  - {rule: SQLI-1, endpoint: GET /product.php, param: sku, why: "escaped inside quotes"}
+  - {rule: SQLI-1, endpoint: POST /api/orders.php, param: product_id, why: "bound statement parameter"}
+  - {rule: XSS-1, endpoint: POST /debug_safe.php, param: "*", why: "encoded with h()"}
+  - {rule: XSS-1, endpoint: GET /api/ping.php, param: echo, why: "JSON response, not HTML"}
+  - {rule: XSS-1, endpoint: GET /product.php, param: q, why: "encoded in a quoted attribute"}
+  - {rule: RCE-1, endpoint: GET /tools/ping_safe.php, param: host, why: "escapeshellarg"}
+  - {rule: RCE-1, endpoint: GET /tools/calc_safe.php, param: a, why: "is_numeric check ends the request"}
+  - {rule: PATH-1, endpoint: GET /files/view.php, param: name, why: "basename"}
+  - {rule: PATH-1, endpoint: GET /files/manual.php, param: doc, why: "in_array allowlist"}
+  - {rule: PATH-1, endpoint: POST /profile.php, param: avatar, why: "PHP strips directories from upload names"}
+  - {rule: DESER-1, endpoint: POST /api/import_json.php, param: payload, why: "json_decode"}
+  - {rule: DESER-1, endpoint: GET /prefs_safe.php, param: prefs, why: "allowed_classes false"}
+  - {rule: REDIR-1, endpoint: GET /go.php, param: to, why: "fixed path, value urlencoded"}
+  - {rule: REDIR-1, endpoint: POST /account/email.php, why: "constant target"}
+  - {rule: CTX-1, endpoint: GET /product.php, param: sku, why: "the escaping fits the quoted context"}
+  - {rule: CTX-1, endpoint: GET /product.php, param: q, why: "the encoding fits the attribute"}
+  - {rule: IDOR-1, endpoint: GET /account/my_order.php, param: id, why: "filtered by the session user"}
+  - {rule: IDOR-1, endpoint: POST /admin/users.php, param: user_id, why: "admin route, role check"}
   - {rule: BAC-1, endpoint: POST /profile.php, why: "require_login() exits"}
   - {rule: BAC-1, endpoint: GET /admin/users.php, why: "both checks exit"}
   - {rule: BAC-2, endpoint: POST /admin/users.php, why: "require_admin() runs before the UPDATE"}

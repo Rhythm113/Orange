@@ -24,3 +24,8 @@ function require_post()
         exit;
     }
 }
+
+function read_doc($name)
+{
+    return file_get_contents(__DIR__ . '/../files/' . $name);
+}

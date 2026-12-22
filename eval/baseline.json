@@ -1,0 +1,203 @@
+{
+  "apps": {
+    "php-plain/shop": {
+      "rules": {
+        "BAC-1": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-2": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-3": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-4": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "BAC-5": {
+          "seeded": 1,
+          "found": 1,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "CTX-1": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "DESER-1": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "IDOR-1": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "PATH-1": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "RCE-1": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "REDIR-1": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "SQLI-1": {
+          "seeded": 4,
+          "found": 4,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "XSS-1": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        }
+      },
+      "classes": {
+        "broken_access_control": {
+          "seeded": 5,
+          "found": 5,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "deserialization": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "idor": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "open_redirect": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "path_traversal": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "rce": {
+          "seeded": 2,
+          "found": 2,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "sqli": {
+          "seeded": 5,
+          "found": 5,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        },
+        "xss": {
+          "seeded": 3,
+          "found": 3,
+          "missed": 0,
+          "false_positives": 0,
+          "unlabelled": 0,
+          "recall": 1.0,
+          "precision": 1.0
+        }
+      },
+      "endpoint_recall": 1.0,
+      "endpoint_precision": 1.0,
+      "param_recall": 1.0,
+      "auth_accuracy": 1.0
+    }
+  }
+}

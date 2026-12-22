@@ -1,0 +1,35 @@
+# Orange fixture php-plain/shop: the runnable fixture (D48), local only.
+# Every password and key here is a fixture-only test value, not a secret.
+# Author: Rhythm113
+name: orange-shop
+services:
+  db:
+    image: mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
+    environment:
+      MARIADB_ROOT_PASSWORD: fixture-root-test-value
+      MARIADB_DATABASE: shop
+      MARIADB_USER: shop
+      MARIADB_PASSWORD: fixture-db-test-value
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+  web:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SHOP_DB_HOST: db
+      SHOP_DB_PASS: fixture-db-test-value
+      SHOP_DOWNLOAD_KEY: fixture-download-test-value
+    ports:
+      - "127.0.0.1:8088:80"
+    volumes:
+      - ..:/var/www/shop:ro
+    tmpfs:
+      - /var/www/shop/exports:mode=1777
+      - /var/www/shop/public/uploads:mode=1777

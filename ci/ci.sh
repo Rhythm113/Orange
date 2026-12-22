@@ -16,7 +16,11 @@
 #   openapi scan the fixture apps and check each openapi.yaml with the
 #           second validator, redocly lint (D17); needs node and npm, and
 #           installs the pinned @redocly/cli into target/tools on first use
-#   all     build fmt lint test text openapi (default)
+#   eval    score the fixture apps against their expected.yaml and fail
+#           when a number is worse than eval/baseline.json (D57)
+#   proofs  run the shop fixture in Docker and send one proof request per
+#           seeded issue (D48); needs Docker Desktop running; not in all
+#   all     build fmt lint test text openapi eval (default)
 #
 # environment:
 #   CARGO_HOME  used to find cargo when it is not on PATH
@@ -40,6 +44,15 @@ stage_build() { cargo build --workspace --all-targets --locked; }
 stage_fmt() { cargo fmt --all -- --check; }
 stage_lint() { cargo clippy --workspace --all-targets --locked -- -D warnings; }
 stage_test() { cargo test --workspace --locked; }
+
+stage_eval() {
+  cargo run -q --locked -p orange-cli -- eval fixtures --baseline eval/baseline.json 2>&1 | grep -vE '^note: '
+  return "${PIPESTATUS[0]}"
+}
+
+stage_proofs() {
+  bash fixtures/php-plain/shop/docker/proofs.sh
+}
 
 # Fixture apps whose openapi.yaml must pass redocly lint (AC1.5).
 OPENAPI_FIXTURES="fixtures/php-plain/shop"
@@ -94,7 +107,9 @@ run_stage() {
     test) stage_test ;;
     text) stage_text ;;
     openapi) stage_openapi ;;
-    all) for s in build fmt lint test text openapi; do run_stage "$s"; done ;;
+    eval) stage_eval ;;
+    proofs) stage_proofs ;;
+    all) for s in build fmt lint test text openapi eval; do run_stage "$s"; done ;;
     *) echo "ci: unknown stage '$1'" >&2; exit 1 ;;
   esac
 }

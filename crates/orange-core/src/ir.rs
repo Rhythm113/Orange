@@ -10,7 +10,7 @@
  */
 
 use crate::evidence::Loc;
-use crate::plan::{Body, GuardKind, GuardScope, Handler, HttpMethod, Parameter, SinkKind};
+use crate::plan::{Body, GuardKind, GuardScope, Handler, HttpMethod, ParamIn, Parameter, SinkKind};
 
 /// One source file that a language pack accepted.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,6 +42,38 @@ pub struct Route {
     /// Set when this route is also a page a front controller includes
     /// behind a guard, and can be requested directly (D39).
     pub bypass: Option<Bypass>,
+    /// Request values that reach sinks for this method (Phase 3, D52).
+    pub flows: Vec<Flow>,
+}
+
+/// One flow from a request value to a sink, as seen from one route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flow {
+    pub sink: SinkKind,
+    pub callee: String,
+    pub at: Loc,
+    /// The function the sink is in, `<file>` for top-level code.
+    pub function: String,
+    /// Where the value lands (D54).
+    pub context: String,
+    /// `*` when the name is unknown (D50).
+    pub param: String,
+    pub location: ParamIn,
+    pub source_at: Loc,
+    /// Names of the sanitizers the value went through.
+    pub sanitizers: Vec<String>,
+    /// A sanitizer covers this sink in this context.
+    pub covered: bool,
+    /// A function on the path Orange cannot see into (PLAN 5.7).
+    pub unresolved: Option<String>,
+    /// The path, for the evidence: location and note.
+    pub hops: Vec<(Loc, String)>,
+    /// A real sink; false for a lookup only (bound statement parameters).
+    pub injectable: bool,
+    /// An object lookup (D56).
+    pub lookup: bool,
+    /// A session value reaches the same call (D56).
+    pub owner_filter: bool,
 }
 
 /// One guard as seen from one route.

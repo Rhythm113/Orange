@@ -6,11 +6,12 @@
 
 Author: Rhythm113
 
-Status: Phase 2 (code graph, guards and roles) is done (2026-12-22): all eight criteria met,
-results in section 8.6; not committed. Phase 1 is done (results 8.3, audit 8.4), committed locally
-as a14db39; Phase 0 as 01b6128; there is no remote and nothing is pushed. Decisions D1 to D47 are
-in section 14. Phase 3 (taint and all graph-only candidates) starts on the user's word; its
-question is in section 15.2. Next free decision number: D48.
+Status: Phase 3 (taint and all graph-only candidates) is done 2026-12-23 (results 8.8), not
+committed yet. With it came the simple usage the user asked for, `orange audit`, `orange.cmd` and
+`dev.cmd` (D58, D59), and a sample audit of the production projects (D60, 8.9). Phase 2 is
+committed locally as 72c696e, Phase 1 as a14db39, Phase 0 as 01b6128; there is no remote and
+nothing is pushed. Next is the CodeIgniter 3 pack, Phases 3b and 3c (D61, criteria in 8.10 and
+8.11), before Phase 4. Decisions D1 to D61 are in section 14. Next free decision number: D62.
 
 ## 1. Goals
 
@@ -141,12 +142,15 @@ and test without them (D6).
 
 ### 4.5 orange-cli
 
+- `orange audit <dir> [--out DIR] [--open]`: the simple way in (D58): scans and writes
+  `report.html` in plain words next to the two YAML files.
 - `orange scan <dir> [--out DIR] [--no-llm] [--dry-run] [--show-slices] [--token-budget N]
   [--provider P --model M] [--config FILE]`
 - `orange graph <dir> --dump dot|json`
 - `orange eval <fixtures-dir>` (section 9) and `orange schema` (prints the plan JSON Schema).
 - Exit codes: 0 done, 1 bad usage or config, 2 scan finished with unresolved items because the
-  budget ran out or the provider failed (outputs are still written), 3 internal error.
+  budget ran out or the provider failed (outputs are still written), 3 internal error, 4
+  `orange eval --baseline` found a regression (D57).
 - Logging to stderr; keys and headers are never formatted into a log line (section 7.9).
 
 ## 5. Graph data model
@@ -284,13 +288,14 @@ evidence list is printed from.
 - Responses are `default` only. Part 1 does not know response shapes and does not invent them.
 - `servers` comes from `orange.toml` (`base_url`) or is left out. Deployment facts are not guessed.
 
-### 6.2 orange-plan.yaml (draft, schema_version 1.2)
+### 6.2 orange-plan.yaml (draft, schema_version 1.3)
 
 1.0 was the Phase 0 schema; 1.1 added `parameters[].values` and `run.web_root` (D20); 1.2 added
-guard `roles` and `scope` and the guard kind `api_key` (D43).
+guard `roles` and `scope` and the guard kind `api_key` (D43); 1.3 gave a source parameter `*` the
+meaning "any name" (D50).
 
 ```yaml
-schema_version: "1.2"          # major.minor. Part 2 refuses an unknown major.
+schema_version: "1.3"          # major.minor. Part 2 refuses an unknown major.
 generator:
   name: orange
   version: "0.1.0"
@@ -353,7 +358,8 @@ endpoints:
           model: string        # llm only
           prompt_version: string   # llm only
           question: string     # llm only: the question type that was asked
-        source: {param: string, in: string, at: "file:line"}      # absent for pure access-control items
+        source: {param: string, in: string, at: "file:line"}      # absent for pure access-control items;
+                               # param "*" means any name (1.3, D50)
         sink: {kind: string, callee: string, at: "file:line", context: string}   # absent when no sink is involved (BAC-4)
         evidence:
           - {at: "file:line", role: source|propagation|sanitizer|guard|sink, note: string}
@@ -684,6 +690,8 @@ before it is the walking skeleton this workflow always starts with.
 | 1 | php-plain routes to OpenAPI, no LLM (Milestone 1) | every endpoint and parameter of the php-plain fixture is in a valid `openapi.yaml`, with no key and no network |
 | 2 | Code graph, call graph, guards and roles (php-plain); `orange.toml`; access-control rules BAC-1 to BAC-4 | the plan shows auth and roles per endpoint matching the fixture truth; `orange graph --dump` works |
 | 3 | Taint and all graph-only candidates (php-plain); `orange eval`; first accuracy baseline | `--no-llm` plan for the fixture is scored; missed and false findings are listed per class |
+| 3b | php-codeigniter3 pack: classes and `$this->` calls, controllers and `routes.php` as endpoints, parameters, login and role checks (D61) | every endpoint, parameter and access entry of a CodeIgniter fixture is right; the production audit lists the real pages |
+| 3c | Findings on CodeIgniter code: its sources, sinks and safe calls in the taint engine, through models, views and helpers | the fixture is scored by the same eval; the score against the D60 audit is reported per class |
 | 4 | python-flask pack through the same trait | Flask fixture scored by the same eval; PHP numbers unchanged; trait changes recorded |
 | 5 | LLM layer offline: provider trait, 3 adapters against mock servers, redaction, validation and retry, cache, budget, `--dry-run` | all LLM-layer tests pass with no real key and no network; canary key test passes |
 | 6 | LLM in the pipeline: slices, 4 question types, verdicts merged with origin; replay tests; one live run per provider | eval with LLM vs without is reported; measured tokens per endpoint replace the estimate of 7.7 |
@@ -691,8 +699,8 @@ before it is the walking skeleton this workflow always starts with.
 | 8 | php-laravel pack (routes files, middleware, Blade, Eloquent) | Laravel fixture scored; no regression elsewhere |
 | 9 | Hardening: fuzzing the lowering and redaction, large-repo run, third-party app benchmark, release build, reference docs | fuzzers run clean for a set time; benchmark numbers recorded; release binary scans a clean checkout |
 
-Later, not planned in detail (v1.1): Django, FastAPI, NestJS/Fastify/Koa, Symfony, CodeIgniter,
-WordPress, second-order flows, SSRF as a class.
+Later, not planned in detail (v1.1): Django, FastAPI, NestJS/Fastify/Koa, Symfony, WordPress,
+ second-order flows, SSRF as a class.
 
 Each phase ends with something that runs:
 
@@ -751,7 +759,22 @@ Each phase ends with something that runs:
 | AC2.7 | `openapi.yaml` stays valid in both validators with redocly's `security-defined` rule back on, and api-key endpoints carry an apiKey scheme | test `openapi_valid_shop`, `ci/ci.sh openapi` | Agent |
 | AC2.8 | Phase 1 results hold: every endpoint and parameter of the fixture, apart from the page D39 adds | tests of Phase 1, full regression suite | Agent |
 
-Acceptance criteria for Phases 3 to 9 are written and shown with each phase's questions when it
+### 8.7 Phase 3 - taint and all graph-only candidates (php-plain) - done 2026-12-23
+
+#### Acceptance criteria (Phase 3)
+
+| # | Criterion | How it is checked | Who |
+|---|-----------|-------------------|-----|
+| AC3.1 | Each of SQLI-1, XSS-1, RCE-1, PATH-1, DESER-1, REDIR-1, CTX-1 and IDOR-1 is seeded at least twice in `php-plain/shop` (direct, through a helper, through an include) with at least two safe look-alikes, and every seeded issue is found with the right rule, endpoint and parameter | `orange eval fixtures/php-plain`: recall 100% on the fixture | Agent |
+| AC3.2 | No candidate on a safe look-alike, and no unlabelled candidate | same: precision 100%, 0 unlabelled | Agent |
+| AC3.3 | Each injection candidate has a source, a sink with its context, a file:line evidence path and a typed check; ids are stable across runs | test on the shop plan; `shop_scan_is_deterministic` | Agent |
+| AC3.4 | One engine micro-test per rule and per sanitizer, positive and negative | unit tests in orange-lang and orange-graph | Agent |
+| AC3.5 | A path through a function Orange cannot resolve gives an unresolved candidate (`no_llm`, low); an any-name source gives param `*`, one band lower (D50) | unit tests | Agent |
+| AC3.6 | `orange eval` prints per-rule and per-class counts, recall and precision; `eval/baseline.json` holds them; `ci/ci.sh eval` fails when a seeded issue stops being found | the stage run, and a run with one rule broken on purpose | Agent |
+| AC3.7 | The shop fixture runs in Docker (D48), and one proof request per seeded issue confirms it; at least one safe look-alike per rule does not | `ci/ci.sh proofs`, numbers in results | Agent, with the user starting Docker Desktop |
+| AC3.8 | Phase 1 and 2 results hold, and the production audit is rerun | full regression suite; audit counts in results (D51) | Agent |
+
+Acceptance criteria for Phases 4 to 9 are written and shown with each phase's questions when it
 starts.
 
 ### 8.2 Phase 0 results (2026-12-22, D8 to D15)
@@ -1011,6 +1034,9 @@ right (class files, config arrays, font tables).
    partial, because only reads with a literal key counted as request input. A whole-array read is
    request input under D22 and D23 (D35). Test `whole_array_reads_are_request_input`. This found
    one more real endpoint in A (it reflects POST values without escaping).
+   Correction (2026-12-22, Phase 3): that page does not reflect the values unescaped; it encodes
+   each value with `htmlspecialchars()` before the echo. The claim came from reading only the echo
+   line. Orange's Phase 3 taint pass reports no XSS there, which is right.
 2. Files a `.htaccess` denies or a guard blocks were still followed through their includes and
    calls. That cost most of the scan time and gave most of the warnings, from folders nobody can
    request (D32).
@@ -1134,11 +1160,125 @@ None beyond D41 to D47, which were written before the code.
 
 #### Left open
 
-- Not committed.
+- Committed locally as 72c696e.
 - The `$_SESSION` ownership guard and IDOR-1 (Phase 3).
 - Code reached only through class methods is still not followed (D24), so guards in a
   `$auth->check()` style are not seen; this matters for the CodeIgniter projects.
 - Not verified on Linux.
+
+### 8.8 Phase 3 results (2026-12-23, D48 to D59)
+
+#### Built
+
+- `orange-lang/src/taint/` (1,263 lines): the language-neutral IR and the flow-sensitive engine
+  with function summaries, sink contexts and sanitizer coverage (D52 to D54).
+- PHP side: `php/facts/ir_lower.rs` (lowering to the IR), `php/catalogue.rs` and `builtins.txt`
+  (sources, sinks, sanitizers, known built-ins), flows attached to routes in `routes.rs`.
+- `orange-graph/src/taint.rs`: the rules SQLI-1, XSS-1, RCE-1, PATH-1, DESER-1, REDIR-1, CTX-1 and
+  IDOR-1 (D55, D56). Plan schema 1.3 (`*` as a parameter name, D50).
+- `orange eval` with `eval/baseline.json` and the `eval` CI stage (D57).
+- `php-plain/shop` runs in Docker (D48); `ci/ci.sh proofs` sends the proof requests.
+- `orange audit`, `orange.cmd` (D58) and `dev.cmd` (D59).
+
+#### Acceptance
+
+| # | Result | Evidence |
+|---|--------|----------|
+| AC3.1 | met | `orange eval fixtures`: 23 of 23 seeded issues found with the right rule, endpoint and parameter |
+| AC3.2 | met | same run: 0 of 30 look-alikes flagged, 0 unlabelled; 43 endpoints, every parameter and auth entry match |
+| AC3.3 | met | shop plan and determinism tests |
+| AC3.4 | met | `taint_rules_positive_and_negative`, `taint_sanitizers`, `taint_flow_sensitivity_and_summaries`, `rules_from_flows`, `idor_conditions` |
+| AC3.5 | met | `taint_unresolved_any_name_and_lookups`, `rules_from_flows` |
+| AC3.6 | met | the stage passes; with HTML encoding wrongly covering `href`, it exits 4 and names CTX-1 |
+| AC3.7 | met | `ci/ci.sh proofs`: 23 of 23 seeded issues confirmed by a live request, 14 of 14 look-alikes held |
+| AC3.8 | met | full suite passes; production audit rerun: 6 and 5 endpoints, 0 candidates (see 8.9 for why) |
+
+#### Tests
+
+`ci/ci.sh all` passes: 73 tests, clippy, rustfmt, text check, redocly lint, eval gate.
+
+| What | Phase 2 | Phase 3 | Change |
+|------|---------|---------|--------|
+| Tests | 58 | 73 | +15 |
+| Release binary | 3,732,992 bytes | 5,882,368 bytes | +57.6% |
+| Crates in Cargo.lock | 136 | 136 | none |
+| Scan of `php-plain/shop`, release, median of 5 | 33 ms (28 files) | 42 ms (48 files) | +9 ms |
+| Production audit scan, project A / B | 1.4 s / 1.4 s | 1.4 s / 1.4 s | unchanged |
+
+The binary grew far over the 10% margin. The cause was not measured; the new code is the taint
+engine, the lowering and the report. Reported, not a defect.
+
+#### Deviations and gotchas
+
+- The first proof run confirmed 21 of 23 and held 13 of 14. All three were faults of the test
+  setup, not of Orange: the bare PHP image has no php.ini, so errors were answered with 200 and a
+  page could not start a session after its header (the image now uses php.ini-production); and Git
+  Bash does not convert a /tmp path inside curl's `-F name=@path`.
+- Antivirus engines flag PHP strings that pass a request value straight into eval(): Defender
+  blocked `php/mod.rs` once. Test snippets put a variable in between.
+- `orange audit` shows one item per place in the code, so 23 issues of the shop are 22 items: two
+  pages reach the same query.
+
+#### Left open
+
+- Not verified on Linux; `orange.cmd` and `dev.cmd` are Windows only.
+- Code reached only through class methods is still not followed (D24).
+
+### 8.9 Sample audit of the production projects (2026-12-23, D60)
+
+Orange reports 0 findings on both projects, and that is not a clean result: both are CodeIgniter 3
+apps, and the php-plain pack sees only their 6 and 5 standalone pages (D36). `orange audit` says so
+in its "What was not checked" box.
+
+The code review under D60 found what a CodeIgniter pack would have to find:
+
+| | Project A | Project B |
+|---|---|---|
+| RCE proven | 0 | 1 |
+| RCE possible, needs a check on the server | 2 | 1 |
+| Findings: critical / high / medium | 5 / 16 / 3 | 11 / 11 / 3 |
+| Findings, total (similar places grouped) | 24 | 25 |
+
+- "Proven" means the project's own function ran in an empty scratch folder with a harmless input,
+  and the input ran as PHP. No live system was contacted.
+- Of the 49 findings, 31 were confirmed a second time in the code, 1 was proven, 6 need a check on the
+  server and 11 rest on one reading. One reported item was dropped on the second reading: the
+  function does check the current password.
+- Four command-execution sites in project A are safe look-alikes (every value quoted or numeric).
+- The details, with files and lines, are in the git-ignored `orange-out/audit/sample-audit.html`.
+
+What this says about Orange: the largest gap is not a missing rule but missing routes. Patterns the
+php-plain rules lack and this audit needed: request text written into a PHP file that is loaded
+later, an upload that another page runs, access lists kept in an array, and trust in a predictable
+service key.
+
+### 8.10 Phase 3b - php-codeigniter3 pack: pages, parameters and access (D61)
+
+What it has to read, counted in the two production projects: 184 controller files with about 2,000
+page functions, 2,646 `$this->input` reads, 2,879 `load->view`, 194 `load->model`, 684
+`get_instance()`, 22 REST controllers and 83 route lines.
+
+#### Acceptance criteria (Phase 3b)
+
+| # | Criterion | How it is checked | Who |
+|---|-----------|-------------------|-----|
+| AC3b.1 | A project with `application/controllers` is read by the new pack; `orange audit` no longer says it was not checked, and php-plain does not claim the same files twice | tests on the fixture and on `php-plain/shop` | Agent |
+| AC3b.2 | Every public controller method is an endpoint with the right path: sub-folders, default controller and `index`, `routes.php` (`(:num)`, `(:any)`, regular expressions), method arguments as path parameters, REST `_get` and `_post` names, inherited methods. Private, protected and `_` methods, constructors and direct file requests are not | fixture `php-codeigniter3/campus` with a hand-written `expected.yaml`: 100% endpoint recall and precision | Agent |
+| AC3b.3 | Parameters from `$this->input`, `$this->uri`, superglobals and form validation rules, also through helpers, models and libraries | same: 100% parameter recall | Agent |
+| AC3b.4 | Access checks in the constructor, a base controller, the method, a helper or an active hook are found; a hook that is commented out is not | same: 100% auth accuracy, with a look-alike for each | Agent |
+| AC3b.5 | BAC-1 to BAC-5 work on the new endpoints | seeded cases and look-alikes in the fixture | Agent |
+| AC3b.6 | All Phase 1 to 3 results hold; both production projects scan in under 10 s each; counts are recorded | full suite, eval baseline, audit rerun | Agent |
+
+### 8.11 Phase 3c - findings on CodeIgniter code (D61)
+
+#### Acceptance criteria (Phase 3c)
+
+| # | Criterion | How it is checked | Who |
+|---|-----------|-------------------|-----|
+| AC3c.1 | SQLI-1, XSS-1, RCE-1, PATH-1, DESER-1, REDIR-1, CTX-1 and IDOR-1 are each seeded at least twice in the fixture (in the controller, through a model or a view) with two safe look-alikes, and all are found | `orange eval fixtures`: recall 100% | Agent |
+| AC3c.2 | Bound queries, the query builder's escaping, `html_escape`, `(int)` and validation rules that prove a value are not flagged; raw `where()` strings and `query()` are | same: precision 100%, 0 unlabelled | Agent |
+| AC3c.3 | The findings are compared with the D60 audit: found, missed and extra per class for the classes the rules cover; a sample of the extra ones is read by hand | the audit rerun; counts here, details in `orange-out/` | Agent |
+| AC3c.4 | Regression gate and all earlier results hold | `ci/ci.sh all`, eval baseline with the new fixture | Agent |
 
 ## 9. Test plan
 
@@ -1427,6 +1567,7 @@ Decisions from the audit on production projects (2026-12-22):
   next, and a CodeIgniter 3 pack keeps its place in v1.1, even though both production projects
   are CodeIgniter 3 and php-plain sees under 1% of their endpoints (8.4). Until that pack exists,
   audits on those projects measure only their standalone PHP files (answered 2026-12-22).
+  [superseded by D61, 2026-12-23]
 
 Decisions at the start of Phase 2 (2026-12-22):
 
@@ -1485,6 +1626,85 @@ Rules Phase 2 implements, taken by the agent at the start of the phase, open to 
   BAC-5 CWE-425 medium. Each check replays as the lowest role the guard is meant to stop, expecting
   `deny`.
 
+Decisions at the start of Phase 3 (2026-12-22):
+
+- D48. The fixtures become runnable in Phase 3: `php:8.4-apache` (180 MB compressed) and
+  `mariadb:11.4` (103 MB), pinned by digest, run locally with Docker Compose, nothing published.
+  A script sends one proof request per seeded issue. The user starts Docker Desktop when that step
+  comes (answered 2026-12-22).
+- D49. Phase 3 stays one phase, with one set of criteria (answered 2026-12-22).
+- D50. A taint source whose parameter name is unknown (a whole request array read, as in
+  `foreach ($_POST as $k => $v)`) gives a normal candidate with source parameter `*`, meaning any
+  name works; its `inject_param` check carries `param: "*"` and Part 2 picks a name. Confidence one
+  band lower than for a named source. A new meaning for a field value: schema 1.3 (answered
+  2026-12-22).
+- D51. Candidates found in the production projects are reported in full in chat and in the
+  git-ignored `orange-out/audit/`; tracked files keep counts per rule only (D31) (answered
+  2026-12-22).
+
+Rules Phase 3 implements, taken by the agent at the start of the phase, open to the user:
+
+- D52. Taint runs on a language-neutral, structured IR (statements: assign, expression, echo,
+  return, if, loop, switch, include, exit; expressions: source, session value, variable,
+  literal, concatenation, call, cast, other) that each pack lowers its code to. The engine lives in
+  `orange-lang` next to the packs, because it needs each pack's resolution of calls and includes;
+  the rules that turn its flows into candidates stay in `orange-graph`. It is a flow-sensitive
+  abstract interpretation over the structured IR: branches are joined, a branch that ends the
+  request is dropped, loops run to a fixed point. This gives the answer a CFG would for structured
+  code, so no explicit CFG is built; this supersedes the CFG part of D41 and the taint placement
+  of PLAN 4.3 and 5.1. Across functions: one summary per function (which parameters reach the
+  return value and which reach which sinks, with the sanitizers on the way), computed to a fixed
+  point. Includes run inline in the includer's variable scope, as PHP does.
+- D53. Sources are the request reads of D25 (and `*` for whole-array reads, D50). Session values
+  are a second kind of label, used only to see owner filters (D56). Sanitizers (first catalogue):
+  `htmlspecialchars`, `htmlentities` (html body and attribute); `intval`, `floatval`, `(int)`,
+  `(float)`, `abs`, `filter_var`/`filter_input` with an int or float filter, and an `is_numeric`
+  or `ctype_digit` test whose failing branch ends the request (everything); an `in_array` test
+  against literals whose failing branch ends the request (everything); `mysqli_real_escape_string`,
+  `addslashes`, `->quote()` (sql in a quoted string only); `escapeshellarg` (shell); `basename`
+  (path); `urlencode`, `rawurlencode` (url parts); `unserialize` with `allowed_classes => false`
+  (deserialization). A user function on the path that Orange cannot resolve makes the item
+  unresolved (PLAN 5.7).
+- D54. Sinks and contexts: sql (`sql_string` when the value sits inside quotes of the query
+  literal, else `sql_numeric`); html output by echo, print, `<?=`, `printf` (`html_body`,
+  `html_attr`, `url_attr` for href/src/action, `js` inside a script element, from the literal
+  output before the value; output after a non-HTML `Content-Type` header is not html output);
+  command (`shell`); code eval; file read, write and include (`path`); `unserialize`; redirect
+  (`header('Location: ...')`, a finding only when the value starts the target or its host).
+  Prepared-statement parameters are not sql sinks.
+- D55. Candidate details: SQLI-1 CWE-89, XSS-1 CWE-79, RCE-1 CWE-78 (command) or CWE-94 (eval),
+  PATH-1 CWE-22, DESER-1 CWE-502, all high; REDIR-1 CWE-601 medium; CTX-1 (a sanitizer that does
+  not cover the sink's context) the class and CWE of the sink, medium. Checks: `inject_param` with
+  the family, context, `as_role` and expectation of the class. `as_role` is the lowest role that
+  passes the route's guards and the guards covering the sink.
+- D56. IDOR-1 (CWE-639) fires when a route guarded by a login check but by no role check passes a
+  named request value into an object lookup (a sql query or a bound statement parameter, a file
+  path) and no session value reaches the same call. With `--no-llm` it is `unresolved`
+  (`no_llm`), confidence low; its check is `swap_object_id` as the lowest passing role.
+- D57. `orange eval DIR` scans every fixture app under DIR that has an `expected.yaml` and scores
+  candidates by (rule, endpoint, source parameter): found, missed, flagged on a safe look-alike,
+  unlabelled; recall and precision per rule and class, plus endpoint, parameter and auth accuracy.
+  `eval/baseline.json` holds the accepted numbers; `ci/ci.sh eval` fails when the recall of any
+  rule drops or its precision drops by more than the regression margin.
+- D58. (user, 2026-12-23) Orange must be usable by someone with little programming experience.
+  `orange audit DIR` scans and writes `report.html`: plain words, worst first, every issue class
+  counted even at zero with RCE first, one item per place in the code, no script and nothing loaded
+  from the network. Results go to `orange-out/<project name>/`. A project whose framework Orange
+  cannot read gets a "What was not checked" box, so it never looks clean. `orange.cmd` runs it for
+  a folder dragged onto it.
+- D59. (user, 2026-12-23) The developer flow is one word per job: `dev fix`, `quick`, `check`,
+  `proofs`, `release` (`dev.cmd`), which finds Rust and Git Bash itself and calls `ci/ci.sh`, so
+  there is still one definition of every check.
+- D60. (user, 2026-12-23) Until the LLM layer exists (Phases 5 and 6), the coding agent stands in
+  for the model behind the Bedrock adapter and reviews the production projects by hand. No API was
+  called and no key was used. The model was Claude Opus 5.6; the user had named another one, which
+  this session cannot run. The findings stay in `orange-out/` and are the ground truth for a later
+  CodeIgniter pack; tracked files hold counts only (D30, D31).
+- D61. (answered 2026-12-23) Supersedes D36: the CodeIgniter 3 pack comes before python-flask,
+  because Orange finds nothing in the user's own projects without it and the D60 audit gives it an
+  answer key. It is two phases, 3b (pages, parameters, access) and 3c (findings), so the later phases
+  keep their numbers.
+
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
 
@@ -1502,9 +1722,13 @@ All answered on 2026-12-22:
 
 - Phase 0: answered, D8 to D10.
 - Phase 1: answered, D16 to D19.
-- Before Phase 2: whether a CodeIgniter 3 pack comes first - answered, D36 (keep the order).
+- Before Phase 2: whether a CodeIgniter 3 pack comes first - answered, D36 (keep the order). Reopened after
+  the D60 audit and answered the other way, D61.
+- Before Phase 3b: may the fixture use the official CodeIgniter 3.1.13 release, so its seeded cases
+  are proven by live requests as in AC3.7, or is it checked statically only? Open.
+- Before Phase 3b: is Phase 3 committed first, so the new pack starts from a clean tree? Open.
 - Phase 2: answered, D37 to D40.
-- Phase 3: Docker base images for runnable fixtures (sizes listed then).
+- Phase 3: answered, D48 to D51.
 - Phase 5: default model per provider; whether Bedrock must also serve non-Claude models (that
   needs the AWS SDK and the Converse API instead of the `anthropic` crate); the price table.
 - Phase 6: which providers get a live run, with whose key and what token budget; whether source

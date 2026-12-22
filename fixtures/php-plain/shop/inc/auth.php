@@ -31,9 +31,9 @@ function is_logged_in()
 function check_login($user, $pass)
 {
     global $db;
-    $stmt = mysqli_prepare($db, 'SELECT id, hash FROM users WHERE name = ?');
+    $stmt = mysqli_prepare($db, 'SELECT id, role, hash FROM users WHERE name = ?');
     mysqli_stmt_bind_param($stmt, 's', $user);
     mysqli_stmt_execute($stmt);
     $row = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
-    return $row && password_verify($pass, $row['hash']);
+    return ($row && password_verify($pass, $row['hash'])) ? $row : false;
 }

@@ -17,17 +17,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use orange_core::config::GuardConfigKind;
 use orange_core::evidence::Loc;
 use orange_core::ir::{
-    Bypass, CallEdge, CodeModel, Diagnostic, FunctionInfo, IncludeEdge, Route, RouteGuard,
+    Bypass, CallEdge, CodeModel, Diagnostic, Flow, FunctionInfo, IncludeEdge, Route, RouteGuard,
     RouteSink,
 };
 use orange_core::plan::{
     Body as PlanBody, GuardKind, GuardScope, Handler, HttpMethod, ParamIn, Parameter,
 };
 
+use super::catalogue::PhpCatalogue;
 use super::facts::{
     Active, Container, Ctx, DispatchTag, FileFacts, GuardRef, GuardSyntax, GuardTest,
     IncludeTarget, InputRef, MethodCheck, Read, Sink, SiteKind,
 };
+use crate::taint::engine::{Catalogue, Engine, FileId, FlowHit, FnId, Program};
+use crate::taint::ir::{Container as TaintContainer, FunctionIr, Line, Stmt};
 use crate::{Project, join_normalize, parent_dir};
 
 /// A body of the project: file index and function index (None for the
@@ -124,6 +127,10 @@ struct Builder<'a> {
     /// Calls and includes as reach followed them, for the code model.
     call_edges: BTreeSet<(BodyId, BodyId, u32)>,
     include_edges: BTreeSet<(usize, Option<String>, u32)>,
+    /// Each file's functions in the taint IR, for the engine (D52).
+    function_irs: Vec<Vec<FunctionIr>>,
+    /// Entries whose taint run hit its step limit.
+    truncated: std::cell::RefCell<BTreeSet<String>>,
 }
 
 /// What the route builder returns.
@@ -154,6 +161,20 @@ pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
         diagnostics: BTreeSet::new(),
         call_edges: BTreeSet::new(),
         include_edges: BTreeSet::new(),
+        function_irs: facts
+            .iter()
+            .map(|f| {
+                f.functions
+                    .iter()
+                    .map(|d| FunctionIr {
+                        name: d.name.clone(),
+                        params: d.params.clone(),
+                        body: d.ir.clone(),
+                    })
+                    .collect()
+            })
+            .collect(),
+        truncated: std::cell::RefCell::new(BTreeSet::new()),
     };
 
     let denied = denied_dirs(project);
@@ -271,6 +292,13 @@ pub(crate) fn build(facts: &[FileFacts], project: &Project<'_>) -> Built {
         if not_endpoint.is_none() {
             routes.extend(builder.routes_for(*index, reach, bypass));
         }
+    }
+
+    for path in builder.truncated.borrow().clone() {
+        builder.diagnostics.insert(Diagnostic::warning(
+            path,
+            "taint analysis stopped at its step limit; findings may be missing",
+        ));
     }
 
     /* One note per denied folder, not per file. */
@@ -731,6 +759,25 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// Runs the taint engine from an entry file (D52). The run is the
+    /// same for every method; flows carry the methods they are limited to.
+    fn taint(&self, entry: usize, reach: &Reach) -> Vec<FlowHit> {
+        let program = TaintProgram {
+            builder: self,
+            reach,
+            catalogue: PhpCatalogue,
+        };
+        let mut engine = Engine::new(&program);
+        let hits = engine.run(entry);
+        if engine.truncated {
+            /* The flows found so far are kept; build() reports the file. */
+            self.truncated
+                .borrow_mut()
+                .insert(self.facts[entry].path.clone());
+        }
+        hits
+    }
+
     /// The code model for the graph dump (PLAN 5.2, 5.3).
     fn code_model(&self) -> CodeModel {
         let mut functions = Vec::new();
@@ -900,12 +947,14 @@ impl<'a> Builder<'a> {
             }
         }
 
+        let hits = self.taint(entry, reach);
         methods(reach)
             .into_iter()
             .map(|method| {
                 let (params, body) = self.params_for(method, reach, &values);
                 let guards = self.route_guards(entry, reach, method);
                 let sinks = self.route_sinks(reach, method, &guards);
+                let flows = route_flows(&hits, method);
                 Route {
                     method,
                     path: path.clone(),
@@ -920,6 +969,7 @@ impl<'a> Builder<'a> {
                     guards,
                     sinks,
                     bypass: bypass.cloned(),
+                    flows,
                 }
             })
             .collect()
@@ -1144,6 +1194,146 @@ fn methods(reach: &Reach) -> Vec<HttpMethod> {
     set.sort();
     set.dedup();
     set
+}
+
+/// The engine's view of the project for one entry (D52): its include
+/// closure decides which functions a call runs and where includes go.
+struct TaintProgram<'b, 'a> {
+    builder: &'b Builder<'a>,
+    reach: &'b Reach,
+    catalogue: PhpCatalogue,
+}
+
+impl Program for TaintProgram<'_, '_> {
+    fn catalogue(&self) -> &dyn Catalogue {
+        &self.catalogue
+    }
+
+    fn file_path(&self, file: FileId) -> &str {
+        &self.builder.facts[file].path
+    }
+
+    fn file_top(&self, file: FileId) -> &[Stmt] {
+        &self.builder.facts[file].top_ir
+    }
+
+    fn function(&self, id: FnId) -> &FunctionIr {
+        &self.builder.function_irs[id.0][id.1]
+    }
+
+    fn resolve_call(&self, name: &str) -> Vec<FnId> {
+        self.builder.resolve_call(name, &self.reach.closure)
+    }
+
+    fn resolve_include(
+        &self,
+        file: FileId,
+        function: Option<usize>,
+        line: Line,
+        nth: u32,
+    ) -> Vec<FileId> {
+        let facts = &self.builder.facts[file];
+        let body = body_of(facts, function);
+        let Some(include) = body
+            .includes
+            .iter()
+            .filter(|i| i.line == line)
+            .nth(nth as usize)
+        else {
+            return Vec::new();
+        };
+        self.builder
+            .resolve(&include.target, &facts.path, &self.reach.entry_dir)
+            .into_iter()
+            .filter_map(|(resolved, _)| resolved.ok())
+            .filter_map(|path| self.builder.by_path.get(path.as_str()).copied())
+            .collect()
+    }
+}
+
+/// The engine's flows for one method: limited to it, with the source
+/// mapped to a parameter location as D25 does for parameters.
+fn route_flows(hits: &[FlowHit], method: HttpMethod) -> Vec<Flow> {
+    let has_body = method_has_body(method);
+    let mut out: Vec<Flow> = Vec::new();
+    for hit in hits {
+        if !applies(hit.methods.as_ref(), Some(method)) {
+            continue;
+        }
+        let explicit = hit.methods.is_some();
+        let body_allowed = explicit || has_body;
+        let location = match hit.container {
+            TaintContainer::Query => ParamIn::Query,
+            TaintContainer::Cookie => ParamIn::Cookie,
+            TaintContainer::Header => ParamIn::Header,
+            TaintContainer::Form if body_allowed => ParamIn::Form,
+            TaintContainer::File if body_allowed => ParamIn::File,
+            TaintContainer::Json if body_allowed => ParamIn::Json,
+            TaintContainer::Request if has_body => ParamIn::Form,
+            TaintContainer::Request => ParamIn::Query,
+            TaintContainer::Form | TaintContainer::File | TaintContainer::Json => continue,
+        };
+        let (Ok(at), Ok(source_at)) = (
+            Loc::new(hit.file.clone(), hit.line),
+            Loc::new(hit.source_file.clone(), hit.source_line),
+        ) else {
+            continue;
+        };
+        let flow = Flow {
+            sink: hit.sink,
+            callee: hit.callee.clone(),
+            at,
+            function: hit.function.clone(),
+            context: hit.context.clone(),
+            param: hit.key.clone(),
+            location,
+            source_at,
+            sanitizers: hit
+                .sanitizers
+                .iter()
+                .map(|s| s.as_str().to_string())
+                .collect(),
+            covered: hit.covered,
+            unresolved: hit.unresolved.clone(),
+            hops: hit
+                .hops
+                .iter()
+                .filter_map(|(file, line, note)| {
+                    Loc::new(file.clone(), *line)
+                        .ok()
+                        .map(|l| (l, note.clone()))
+                })
+                .collect(),
+            injectable: hit.injectable,
+            lookup: hit.lookup,
+            owner_filter: hit.owner_filter,
+        };
+        /* The same value at the same sink from two paths: keep the worst
+         * (uncovered before covered, resolved before unresolved). */
+        let same = out.iter_mut().find(|f| {
+            f.at == flow.at
+                && f.callee == flow.callee
+                && f.param == flow.param
+                && f.location == flow.location
+                && f.context == flow.context
+                && f.injectable == flow.injectable
+        });
+        match same {
+            Some(existing) => {
+                let worse = (existing.covered && !flow.covered)
+                    || (existing.unresolved.is_some()
+                        && flow.unresolved.is_none()
+                        && !flow.covered);
+                if worse {
+                    *existing = flow;
+                } else if existing.lookup && !flow.owner_filter {
+                    existing.owner_filter &= flow.owner_filter;
+                }
+            }
+            None => out.push(flow),
+        }
+    }
+    out
 }
 
 /// How deep guard summaries follow calls and includes.

@@ -19,8 +19,9 @@ pub mod plan;
 /// Version of the `orange-plan.yaml` schema this build writes (PLAN 6.2).
 /// Part 2 refuses a major version it does not know. 1.1 added
 /// `parameters[].values` and `run.web_root` (D20); 1.2 added guard
-/// `roles`, `scope` and the `api_key` kind (D43).
-pub const SCHEMA_VERSION: &str = "1.2";
+/// `roles`, `scope` and the `api_key` kind (D43); 1.3 gave a source
+/// parameter `*` its meaning, any name (D50).
+pub const SCHEMA_VERSION: &str = "1.3";
 
 /// Name written into `generator.name`.
 pub const GENERATOR_NAME: &str = "orange";

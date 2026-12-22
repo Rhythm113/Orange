@@ -9,6 +9,7 @@
  * includes of them are followed (D26).
  */
 
+mod catalogue;
 mod facts;
 mod routes;
 
@@ -134,7 +135,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use orange_core::ir::Route;
-    use orange_core::plan::{GuardKind, GuardScope, HttpMethod, ParamIn};
+    use orange_core::plan::{GuardKind, GuardScope, HttpMethod, ParamIn, SinkKind};
 
     use super::*;
     use crate::ProjectFile;
@@ -679,6 +680,332 @@ mod tests {
             "the guard covers what a later call does"
         );
         assert!(remove.state_changing);
+    }
+
+    /// The flows of a one-file project `a.php` for one method, as
+    /// (sink, param, context, covered). The PHP snippets in these tests
+    /// never pass a request value straight into eval(), system() or
+    /// include: antivirus engines flag that shape as a web shell (one
+    /// quarantined this file once). A variable in between gives the engine
+    /// the same flow.
+    fn flows(method: HttpMethod, source: &str) -> Vec<(SinkKind, String, String, bool)> {
+        let (output, _) = analyse(&[("a.php", source)]);
+        output
+            .routes
+            .iter()
+            .filter(|r| r.method == method)
+            .flat_map(|r| r.flows.iter())
+            .filter(|f| f.injectable)
+            .map(|f| (f.sink, f.param.clone(), f.context.clone(), f.covered))
+            .collect()
+    }
+
+    fn one(
+        sink: SinkKind,
+        param: &str,
+        context: &str,
+        covered: bool,
+    ) -> Vec<(SinkKind, String, String, bool)> {
+        vec![(sink, param.to_string(), context.to_string(), covered)]
+    }
+
+    #[test]
+    fn taint_rules_positive_and_negative() {
+        /* AC3.4: one case per sink class (D54), positive and negative. */
+        let g = HttpMethod::Get;
+        let q = "<?php\n$db = 1;\n";
+        assert_eq!(
+            flows(
+                g,
+                &format!(
+                    "{q}mysqli_query($db, \"SELECT * FROM t WHERE a = '\" . $_GET['a'] . \"'\");\n"
+                )
+            ),
+            one(SinkKind::Sql, "a", "sql_string", false)
+        );
+        assert_eq!(
+            flows(
+                g,
+                &format!("{q}mysqli_query($db, 'SELECT * FROM t WHERE a = ' . $_GET['a']);\n")
+            ),
+            one(SinkKind::Sql, "a", "sql_numeric", false)
+        );
+        assert_eq!(
+            flows(
+                g,
+                &format!(
+                    "{q}mysqli_query($db, 'SELECT * FROM t WHERE a = ' . (int) $_GET['a']);\n"
+                )
+            ),
+            one(SinkKind::Sql, "a", "sql_numeric", true)
+        );
+        assert!(
+            flows(g, &format!("{q}$s = mysqli_prepare($db, 'SELECT * FROM t WHERE a = ?');\nmysqli_stmt_bind_param($s, 's', $_GET['a']);\n")).is_empty(),
+            "bound parameters are not a sql sink"
+        );
+        assert_eq!(
+            flows(g, "<?php\necho $_GET['a'];\n"),
+            one(SinkKind::HtmlOutput, "a", "html_body", false)
+        );
+        assert_eq!(
+            flows(g, "<?php\necho htmlspecialchars($_GET['a']);\n"),
+            one(SinkKind::HtmlOutput, "a", "html_body", true)
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php\n$d = $_GET['d'];\n$cmd = 'ls ' . $d;\nshell_exec($cmd);\n"
+            ),
+            one(SinkKind::Command, "d", "shell", false)
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php\n$d = escapeshellarg($_GET['d']);\n$cmd = 'ls ' . $d;\nshell_exec($cmd);\n"
+            ),
+            one(SinkKind::Command, "d", "shell", true)
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php\n$c = $_GET['c'];\n$code = 'return ' . $c . ';';\n$r = eval($code);\n"
+            ),
+            one(SinkKind::CodeEval, "c", "code", false)
+        );
+        assert_eq!(
+            flows(g, "<?php\nreadfile('/srv/' . $_GET['f']);\n"),
+            one(SinkKind::FileRead, "f", "path", false)
+        );
+        assert_eq!(
+            flows(g, "<?php\nreadfile('/srv/' . basename($_GET['f']));\n"),
+            one(SinkKind::FileRead, "f", "path", true)
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php\n$p = $_GET['p'];\n$file = 'pages/' . $p . '.txt';\ninclude $file;\n"
+            ),
+            one(SinkKind::FileInclude, "p", "path", false)
+        );
+        assert_eq!(
+            flows(g, "<?php\n$o = unserialize($_COOKIE['c']);\n"),
+            one(SinkKind::Deserialize, "c", "serialized", false)
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php\n$o = unserialize($_COOKIE['c'], ['allowed_classes' => false]);\n"
+            ),
+            one(SinkKind::Deserialize, "c", "serialized", true)
+        );
+        assert_eq!(
+            flows(g, "<?php\nheader('Location: ' . $_GET['u']);\n"),
+            one(SinkKind::Redirect, "u", "url", false)
+        );
+        assert!(
+            flows(g, "<?php\nheader('Location: /page?u=' . $_GET['u']);\n").is_empty(),
+            "a fixed path is not an open redirect"
+        );
+        /* CTX: the encoding does not fit an href; it fits a value attribute. */
+        let (output, _) = analyse(&[(
+            "a.php",
+            "<?php\necho '<a href=\"' . htmlspecialchars($_GET['u']) . '\">x</a>';\n",
+        )]);
+        let flow = &route(&output, g, "/a.php").flows[0];
+        assert_eq!((flow.context.as_str(), flow.covered), ("url_attr", false));
+        assert_eq!(flow.sanitizers, ["html_encode"]);
+        assert_eq!(
+            flows(
+                g,
+                "<?php ?>\n<input value=\"<?= htmlspecialchars($_GET['v']) ?>\">\n"
+            ),
+            one(SinkKind::HtmlOutput, "v", "html_attr", true)
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php ?>\n<script>var x = <?= htmlspecialchars($_GET['v']) ?>;</script>\n"
+            ),
+            one(SinkKind::HtmlOutput, "v", "js", false)
+        );
+    }
+
+    #[test]
+    fn taint_sanitizers() {
+        /* AC3.4: each sanitizer of D53, in a context it covers and, where
+         * there is one, in a context it does not. */
+        let g = HttpMethod::Get;
+        let covered = |src: &str| {
+            let found = flows(g, src);
+            !found.is_empty() && found.iter().all(|f| f.3)
+        };
+        assert!(
+            flows(g, "<?php\necho intval($_GET['a']);\n").is_empty(),
+            "intval gives a clean number"
+        );
+        assert!(covered("<?php\necho (int) $_GET['a'];\n"));
+        assert!(covered("<?php\necho (float) $_GET['a'];\n"));
+        assert!(covered(
+            "<?php\n$a = filter_var($_GET['a'], FILTER_VALIDATE_INT);\necho $a;\n"
+        ));
+        assert!(covered(
+            "<?php\n$a = filter_input(INPUT_GET, 'a', FILTER_VALIDATE_INT);\necho $a;\n"
+        ));
+        assert!(covered(
+            "<?php\n$a = $_GET['a'];\nif (!is_numeric($a)) { exit; }\necho $a;\n"
+        ));
+        assert!(covered(
+            "<?php\n$a = $_GET['a'];\nif (!ctype_digit($a)) { exit; }\necho $a;\n"
+        ));
+        assert!(covered(
+            "<?php\n$a = $_GET['a'];\nif (!in_array($a, ['x', 'y'])) { exit; }\necho $a;\n"
+        ));
+        assert!(
+            !covered("<?php\n$a = $_GET['a'];\nif (!is_numeric($a)) { echo 'bad'; }\necho $a;\n"),
+            "a check that does not end the request proves nothing"
+        );
+        assert!(covered("<?php\necho htmlentities($_GET['a']);\n"));
+        assert!(covered(
+            "<?php\n$db = 1;\nmysqli_query($db, \"SELECT 1 FROM t WHERE a = '\" . mysqli_real_escape_string($db, $_GET['a']) . \"'\");\n"
+        ));
+        assert!(
+            !covered(
+                "<?php\n$db = 1;\nmysqli_query($db, 'SELECT 1 FROM t WHERE a = ' . mysqli_real_escape_string($db, $_GET['a']));\n"
+            ),
+            "escaping does not cover a number"
+        );
+        assert!(covered(
+            "<?php\n$db = 1;\nmysqli_query($db, \"SELECT 1 FROM t WHERE a = '\" . addslashes($_GET['a']) . \"'\");\n"
+        ));
+        assert!(covered(
+            "<?php\necho '<a href=\"/x?q=' . urlencode($_GET['q']) . '\">x</a>';\n"
+        ));
+        assert!(
+            !covered("<?php\n$d = basename($_GET['d']);\nshell_exec('ls ' . $d);\n"),
+            "basename is no shell quoting"
+        );
+    }
+
+    #[test]
+    fn taint_flow_sensitivity_and_summaries() {
+        /* D52: reassignment, branches, ended branches, loops, functions,
+         * includes, content type, method branches. */
+        let g = HttpMethod::Get;
+        assert!(flows(g, "<?php\n$a = $_GET['a'];\n$a = 'x';\necho $a;\n").is_empty());
+        assert_eq!(
+            flows(g, "<?php\nif (rand()) { $a = $_GET['a']; }\necho $a;\n").len(),
+            1
+        );
+        assert!(
+            flows(
+                g,
+                "<?php\nif (rand()) { $a = $_GET['a']; exit; }\necho $a ?? '';\n"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php\nforeach ([1] as $i) { $s .= $_GET['a']; }\necho $s;\n"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            flows(
+                g,
+                "<?php\nfunction f($x) { return trim($x); }\necho f($_GET['a']);\n"
+            )
+            .len(),
+            1
+        );
+        assert!(
+            flows(
+                g,
+                "<?php\nfunction e($x) { return htmlspecialchars($x); }\necho e($_GET['a']);\n"
+            )
+            .iter()
+            .all(|f| f.3)
+        );
+        let (output, _) = analyse(&[(
+            "a.php",
+            "<?php\nfunction q($db, $v) { mysqli_query($db, \"SELECT 1 FROM t WHERE b = '\" . $v . \"'\"); }\nq(1, $_GET['b']);\n",
+        )]);
+        let flow = &route(&output, g, "/a.php").flows[0];
+        assert_eq!((flow.function.as_str(), flow.at.line()), ("q", 2));
+        assert!(flow.hops.iter().any(|(_, note)| note == "passed to q()"));
+        assert!(
+            flows(
+                g,
+                "<?php\nheader('Content-Type: application/json');\necho $_GET['a'];\n"
+            )
+            .is_empty(),
+            "not HTML"
+        );
+        let (output, _) = analyse(&[
+            ("a.php", "<?php\n$m = $_GET['m'];\nrequire 'b.php';\n"),
+            ("b.php", "<?php\nreadfile('/srv/' . $m);\n"),
+        ]);
+        let flow = &route(&output, g, "/a.php").flows[0];
+        assert_eq!(
+            (flow.param.as_str(), flow.at.to_string().as_str()),
+            ("m", "b.php:2"),
+            "includes share the scope"
+        );
+        let post_only = "<?php\nif ($_SERVER['REQUEST_METHOD'] === 'POST') { echo $_POST['n']; }\n";
+        assert!(
+            flows(HttpMethod::Get, post_only).is_empty(),
+            "a POST-only branch gives its flows to POST only"
+        );
+        assert_eq!(
+            flows(HttpMethod::Post, post_only),
+            one(SinkKind::HtmlOutput, "n", "html_body", false)
+        );
+    }
+
+    #[test]
+    fn taint_unresolved_any_name_and_lookups() {
+        /* AC3.5 and D56. */
+        let (output, _) = analyse(&[("a.php", "<?php\necho my_filter($_GET['a']);\n")]);
+        let flow = &route(&output, HttpMethod::Get, "/a.php").flows[0];
+        assert_eq!(
+            flow.unresolved.as_deref(),
+            Some("my_filter"),
+            "an undefined function is unresolved"
+        );
+        let (output, _) = analyse(&[("a.php", "<?php\necho trim($_GET['a']);\n")]);
+        assert_eq!(
+            route(&output, HttpMethod::Get, "/a.php").flows[0].unresolved,
+            None,
+            "a PHP built-in is not"
+        );
+        assert_eq!(
+            flows(
+                HttpMethod::Get,
+                "<?php\nforeach ($_GET as $k => $v) { echo $v; }\n"
+            ),
+            one(SinkKind::HtmlOutput, "*", "html_body", false)
+        );
+        let lookups = |src: &str| -> Vec<(String, bool)> {
+            let (output, _) = analyse(&[("a.php", src)]);
+            route(&output, HttpMethod::Get, "/a.php")
+                .flows
+                .iter()
+                .filter(|f| f.lookup)
+                .map(|f| (f.param.clone(), f.owner_filter))
+                .collect()
+        };
+        assert_eq!(
+            lookups("<?php\nmysqli_stmt_bind_param($s, 'i', $_GET['id']);\necho 1;\n"),
+            [("id".to_string(), false)]
+        );
+        assert_eq!(
+            lookups(
+                "<?php\nmysqli_stmt_bind_param($s, 'ii', $_GET['id'], $_SESSION['uid']);\necho 1;\n"
+            ),
+            [("id".to_string(), true)],
+            "a session value in the same call is an owner filter"
+        );
     }
 
     #[test]

@@ -6,7 +6,8 @@
  * Author: Rhythm113
  */
 require_once __DIR__ . '/../inc/functions.php';
-session_start();
+require_once __DIR__ . '/../inc/db.php';
+require_once __DIR__ . '/../inc/auth.php';
 
 $next = $_GET['next'] ?? '/index.php';
 $error = '';
@@ -14,8 +15,10 @@ $error = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $user = $_POST['user'];
     $pass = $_POST['password'];
-    if (check_login($user, $pass)) {
-        $_SESSION['uid'] = $user;
+    $row = check_login($user, $pass);
+    if ($row) {
+        $_SESSION['uid'] = $row['id'];
+        $_SESSION['role'] = $row['role'];
         header('Location: ' . $next);
         exit;
     }

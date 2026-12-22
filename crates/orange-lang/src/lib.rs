@@ -20,6 +20,7 @@ use orange_core::ir::{CodeModel, Diagnostic, Route, SourceFile};
 
 #[cfg(feature = "php")]
 pub mod php;
+pub mod taint;
 
 /// Files larger than this are not parsed; the scan reports them instead.
 pub const MAX_SOURCE_BYTES: usize = 5 * 1024 * 1024;

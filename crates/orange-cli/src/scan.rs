@@ -87,6 +87,8 @@ pub struct Options {
     pub include_vendor: bool,
     /// Print one verdict line per parsed file on stderr.
     pub explain: bool,
+    /// Leave out the notes and warnings; the plan still counts them.
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +169,7 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
                 Some(w) => w.clone(),
                 None => detect_web_root(&own),
             };
-            if explicit_web_root.is_none() && !chosen.is_empty() {
+            if explicit_web_root.is_none() && !chosen.is_empty() && !options.quiet {
                 eprintln!(
                     "note: using {chosen}/ as the web root (no PHP file in the scan root; pass --web-root to choose)"
                 );
@@ -225,7 +227,9 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
     diagnostics.sort();
     diagnostics.dedup();
     for diagnostic in &diagnostics {
-        eprintln!("{diagnostic}");
+        if !options.quiet {
+            eprintln!("{diagnostic}");
+        }
         if diagnostic.severity == Severity::Warning {
             warnings += 1;
         }

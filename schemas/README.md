@@ -6,7 +6,7 @@
 
 | File | What it is | Source |
 |------|------------|--------|
-| `orange-plan.schema.json` | JSON Schema of `orange-plan.yaml`, schema version 1.2 | Generated from `crates/orange-core/src/plan.rs`. Do not edit by hand. |
+| `orange-plan.schema.json` | JSON Schema of `orange-plan.yaml`, schema version 1.3 | Generated from `crates/orange-core/src/plan.rs`. Do not edit by hand. |
 | `openapi-3.1-schema-2022-10-07.json` | The official JSON Schema for OpenAPI 3.1 documents | Vendored, unchanged, from `https://spec.openapis.org/oas/3.1/schema/2022-10-07` on 2026-12-22 (PLAN D10) |
 
 ## Regenerating the plan schema

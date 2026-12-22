@@ -13,6 +13,7 @@
 mod bac;
 pub mod dump;
 mod roles;
+mod taint;
 
 use std::collections::BTreeMap;
 
@@ -53,7 +54,11 @@ pub fn analyse(
             let id = ids::endpoint_id(route.method, &route.path);
             let (required, allowed) = roles.access(&route.guards);
             Endpoint {
-                candidates: bac::candidates(&id, route, &routes, &roles),
+                candidates: {
+                    let mut list = bac::candidates(&id, route, &routes, &roles);
+                    list.extend(taint::candidates(&id, route, &roles));
+                    list
+                },
                 id,
                 operation_id: unique_operation_id(route, &mut taken),
                 method: route.method,
@@ -138,6 +143,7 @@ mod tests {
             guards: Vec::new(),
             sinks: Vec::new(),
             bypass: None,
+            flows: Vec::new(),
         }
     }
 

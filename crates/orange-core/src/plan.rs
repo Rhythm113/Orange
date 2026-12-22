@@ -427,6 +427,7 @@ pub enum Origin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
+    /// `*` when the name is unknown and any name works (D50). Since 1.3.
     pub param: String,
     #[serde(rename = "in")]
     pub location: ParamIn,

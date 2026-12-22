@@ -20,6 +20,8 @@ use std::collections::HashMap;
 
 use std::collections::BTreeSet;
 
+mod ir_lower;
+
 use orange_core::plan::{HttpMethod, SinkKind};
 use tree_sitter::Node;
 
@@ -253,6 +255,10 @@ pub(crate) struct FunctionDef {
     pub name: String,
     pub line: u32,
     pub body: Body,
+    /// Parameter names, in order, for the taint summary (D52).
+    pub params: Vec<String>,
+    /// The body in the taint IR.
+    pub ir: Vec<crate::taint::ir::Stmt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +268,8 @@ pub(crate) struct FileFacts {
     pub functions: Vec<FunctionDef>,
     /// The top of the file refuses to run when requested directly (D22).
     pub direct_access_guard: bool,
+    /// The top-level code in the taint IR (D52).
+    pub top_ir: Vec<crate::taint::ir::Stmt>,
 }
 
 /// The method checks of a condition, each `(positive, methods)`, and the
@@ -318,6 +326,7 @@ pub(crate) fn lower(path: &str, source: &[u8], tree: &tree_sitter::Tree) -> File
         top,
         functions,
         direct_access_guard: lower.has_direct_access_guard(root),
+        top_ir: lower.lower_body(root),
     }
 }
 
@@ -1921,10 +1930,22 @@ impl<'a> Lower<'a> {
             let mut body = Body::default();
             let mut scope = Scope::default();
             body.end_active = self.walk_list(body_node, &Ctx::default(), &mut scope, &mut body);
+            let params = node
+                .child_by_field_name("parameters")
+                .map(|list| {
+                    let mut cursor = list.walk();
+                    list.named_children(&mut cursor)
+                        .filter_map(|p| p.child_by_field_name("name"))
+                        .map(|n| self.text(n).trim_start_matches('$').to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
             out.push(FunctionDef {
                 name: self.text(name).to_ascii_lowercase(),
                 line: line_of(node),
                 body,
+                params,
+                ir: self.lower_body(body_node),
             });
         }
         /* Class bodies hold methods, which Phase 2 reads. */

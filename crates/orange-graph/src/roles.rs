@@ -231,6 +231,7 @@ mod tests {
             guards,
             sinks: Vec::new(),
             bypass: None,
+            flows: Vec::new(),
         }
     }
 

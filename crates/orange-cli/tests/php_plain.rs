@@ -60,6 +60,8 @@ struct ExpectedAuth {
 struct RuleCase {
     rule: String,
     endpoint: String,
+    #[serde(default)]
+    param: Option<String>,
     #[allow(dead_code)]
     why: String,
 }
@@ -419,12 +421,14 @@ fn php_plain_auth() {
 }
 
 #[test]
-fn php_plain_bac() {
-    /* AC2.5: each BAC rule fires on its seeded case and on no safe
-     * look-alike; no other candidate is emitted (precision 100%). */
-    let (plan, _) = shop_plan("php_plain_bac");
+fn php_plain_candidates() {
+    /* AC2.5, AC3.1, AC3.2, AC3.3: every seeded issue is found with its
+     * rule, endpoint and source parameter; no safe look-alike is flagged;
+     * no other candidate is emitted (precision 100%). */
+    let (plan, _) = shop_plan("php_plain_candidates");
     let expected = expected();
-    let mut fired: BTreeSet<(String, String)> = BTreeSet::new();
+    type Key = (String, String, Option<String>);
+    let mut fired: BTreeSet<Key> = BTreeSet::new();
     for endpoint in plan["endpoints"].as_array().expect("list") {
         let key = format!(
             "{} {}",
@@ -433,35 +437,62 @@ fn php_plain_bac() {
         );
         for candidate in endpoint["candidates"].as_array().expect("candidates") {
             assert_eq!(candidate["origin"]["kind"], "graph");
-            assert_eq!(candidate["class"], "broken_access_control");
-            assert_eq!(candidate["status"], "candidate");
+            let rule = candidate["origin"]["rule"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let checks = candidate["checks"].as_array().expect("checks");
             assert!(
-                !candidate["checks"].as_array().expect("checks").is_empty(),
+                !checks.is_empty(),
                 "every candidate says what Part 2 should check"
             );
-            fired.insert((
-                candidate["origin"]["rule"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
-                key.clone(),
-            ));
+            let param = candidate["source"]["param"].as_str().map(String::from);
+            if !rule.starts_with("BAC-") {
+                /* AC3.3: source, sink with context, evidence, typed check. */
+                assert!(param.is_some(), "{rule} on {key} has a source");
+                assert!(
+                    candidate["sink"]["context"]
+                        .as_str()
+                        .is_some_and(|c| !c.is_empty())
+                );
+                let evidence = candidate["evidence"].as_array().expect("evidence");
+                assert!(evidence.iter().any(|e| e["role"] == "source"));
+                assert!(evidence.iter().any(|e| e["role"] == "sink"));
+                assert!(
+                    evidence
+                        .iter()
+                        .all(|e| e["at"].as_str().is_some_and(|a| a.contains(':')))
+                );
+                assert_eq!(checks[0]["param"], candidate["source"]["param"]);
+            }
+            if rule == "IDOR-1" {
+                assert_eq!(
+                    candidate["status"], "unresolved",
+                    "no LLM: IDOR stays unresolved (D56)"
+                );
+                assert_eq!(candidate["unresolved_reason"], "no_llm");
+            }
+            fired.insert((rule, key.clone(), param));
         }
     }
-    let want: BTreeSet<(String, String)> = expected
+    let want: BTreeSet<Key> = expected
         .vulns
         .iter()
-        .map(|v| (v.rule.clone(), v.endpoint.clone()))
+        .map(|v| (v.rule.clone(), v.endpoint.clone(), v.param.clone()))
         .collect();
     let missed: Vec<_> = want.difference(&fired).collect();
     let extra: Vec<_> = fired.difference(&want).collect();
     let false_positive: Vec<_> = expected
         .safe
         .iter()
-        .filter(|s| fired.contains(&(s.rule.clone(), s.endpoint.clone())))
+        .filter(|s| {
+            fired.iter().any(|(r, e, p)| {
+                r == &s.rule && e == &s.endpoint && (s.param.is_none() || p == &s.param)
+            })
+        })
         .collect();
     eprintln!(
-        "BAC: {}/{} seeded found, {} extra, {} of {} safe look-alikes flagged",
+        "candidates: {}/{} seeded found, {} not in the truth, {} of {} safe look-alikes flagged",
         want.len() - missed.len(),
         want.len(),
         extra.len(),
@@ -470,11 +501,26 @@ fn php_plain_bac() {
     );
     assert!(
         missed.is_empty() && extra.is_empty() && false_positive.is_empty(),
-        "missed {missed:?}\nnot in the truth {extra:?}\nfired on safe cases {false_positive:?}"
+        "missed {missed:#?}\nnot in the truth {extra:#?}\nfired on safe cases {false_positive:#?}"
     );
-    /* Every rule is seeded at least once. */
+    /* AC3.1: every rule seeded twice with two look-alikes (BAC rules once). */
+    for rule in [
+        "SQLI-1", "XSS-1", "RCE-1", "PATH-1", "DESER-1", "REDIR-1", "CTX-1", "IDOR-1",
+    ] {
+        assert!(
+            want.iter().filter(|(r, _, _)| r == rule).count() >= 2,
+            "{rule} is seeded fewer than twice"
+        );
+        assert!(
+            expected.safe.iter().filter(|s| s.rule == rule).count() >= 2,
+            "{rule} has fewer than two look-alikes"
+        );
+    }
     for rule in ["BAC-1", "BAC-2", "BAC-3", "BAC-4", "BAC-5"] {
-        assert!(want.iter().any(|(r, _)| r == rule), "{rule} is not seeded");
+        assert!(
+            want.iter().any(|(r, _, _)| r == rule),
+            "{rule} is not seeded"
+        );
         assert!(
             expected.safe.iter().any(|s| s.rule == rule),
             "{rule} has no safe look-alike"
