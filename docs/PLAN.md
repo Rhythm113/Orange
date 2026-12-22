@@ -8,8 +8,8 @@ Author: Rhythm113
 
 Status: Phase 1 (php-plain routes to OpenAPI) is done (2026-12-22): all seven criteria met,
 results in section 8.3; an audit on the user's two production projects (section 8.4) found four
-problems, now fixed. Phase 1 and the audit fixes are not committed. Phase 0 is done, committed
-locally as 01b6128; there is no remote and nothing is pushed. Decisions D1 to D36 are in section
+problems, now fixed. Phase 1 and the audit fixes are committed locally as a14db39, Phase 0 as
+01b6128; there is no remote and nothing is pushed. Decisions D1 to D36 are in section
 14; the phase order stays as planned (D36). Phase 2 (code graph, guards and roles) starts on the
 user's word. Next free decision number: D37.
 
