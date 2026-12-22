@@ -1,0 +1,74 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# Which model Orange asks, and what it costs. You may change this file.
+# Orange keeps your copy next to the results and uses it instead of its own.
+# Never write a key in here: keys are read from environment variables.
+
+# bedrock, anthropic, or openai (any service that speaks the OpenAI chat
+# format, also a model on your own machine)
+use = "bedrock"
+
+# The most tokens one run may use, questions and answers together.
+token_budget = 300000
+# A page with more code than this is shown without its deepest functions, and
+# the question names what was left out.
+max_page_tokens = 12000
+# The longest answer, with the thinking of the model.
+max_answer_tokens = 16000
+# Only for the price estimate: what one answer usually takes.
+expected_answer_tokens = 1500
+# How hard the model thinks: low, medium, high.
+effort = "medium"
+timeout_seconds = 300
+
+[bedrock]
+# "global." may run in any region. "us." or "eu." keeps the data in that part
+# of the world and costs 10% more. Models that are not Claude work too.
+model = "global.anthropic.claude-opus-5-6"
+# Asked once when the model declines a question. Empty: do not ask again.
+fallback_model = "global.anthropic.claude-opus-4-8"
+# Empty: the AWS_REGION variable or your AWS profile.
+region = ""
+
+[anthropic]
+model = "claude-opus-5-6"
+fallback_model = "claude-opus-4-8"
+
+[openai]
+model = ""
+# For a model on your own machine, for example http://localhost:11434/v1
+address = "https://api.openai.com/v1"
+# The name of the environment variable that holds the key, not the key.
+key_variable = "OPENAI_API_KEY"
+
+# US dollars per million tokens: list prices of Anthropic. Your AWS bill
+# decides. "note" is shown with the price.
+[prices]
+taken = "2026-12-23"
+
+[[prices.model]]
+name = "claude-opus-5-6"
+input = 4.0
+output = 20.0
+note = "On Bedrock, AWS keeps the code you send and the answers for 30 days with this model, unless your account is cleared. claude-opus-5-5 can run without that."
+
+[[prices.model]]
+name = "claude-opus-5-5"
+input = 4.0
+output = 20.0
+
+[[prices.model]]
+name = "claude-opus-4-8"
+input = 5.0
+output = 25.0
+
+[[prices.model]]
+name = "claude-sonnet-5-6"
+input = 2.0
+output = 10.0
+
+[[prices.model]]
+name = "claude-haiku-5-5"
+input = 0.1
+output = 0.5

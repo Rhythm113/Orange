@@ -3,21 +3,24 @@
  * Author: Rhythm113
  *
  * The `orange` command (PLAN 4.5). Exit codes: 0 done, 1 bad usage or
- * input, 2 finished with unresolved items (from Phase 6), 3 internal
+ * input, 2 the model gave no answer, 3 internal
  * error, 4 `orange eval` found a regression against its baseline.
  * Everything a person reads goes to stderr; stdout carries only what was
  * asked for (the schema, a graph dump, an eval report).
  */
 
 mod audit;
+mod dryrun;
 mod eval;
 mod githead;
 mod scan;
+mod userfiles;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use orange_llm::settings::ProviderKind;
 
 /// Formats of `orange graph --dump` (D40).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -27,6 +30,7 @@ enum DumpFormat {
 }
 
 const EXIT_USAGE: u8 = 1;
+const EXIT_NO_ANSWER: u8 = 2;
 const EXIT_INTERNAL: u8 = 3;
 /// `orange eval --baseline`: a number is worse than the baseline (D57).
 const EXIT_REGRESSION: u8 = 4;
@@ -40,6 +44,21 @@ const EXIT_REGRESSION: u8 = 4;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// Which model, when it is not the one in model.toml.
+#[derive(Debug, Clone, Default, Args)]
+pub struct ModelArgs {
+    /// bedrock, anthropic, or openai (any OpenAI-style address)
+    #[arg(long, value_parser = parse_provider)]
+    provider: Option<ProviderKind>,
+    /// Model id, as the service writes it
+    #[arg(long, value_name = "ID")]
+    model: Option<String>,
+}
+
+fn parse_provider(text: &str) -> Result<ProviderKind, String> {
+    ProviderKind::parse(text).ok_or_else(|| "use bedrock, anthropic or openai".to_string())
 }
 
 #[derive(Debug, Subcommand)]
@@ -57,6 +76,19 @@ enum Command {
         /// Folder inside DIR that URLs start from (default: found automatically)
         #[arg(long, value_name = "DIR")]
         web_root: Option<String>,
+        /// Show what a model would be asked and what it would cost; sends nothing
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        model: ModelArgs,
+    },
+    /// Test your key and model with one tiny question (sends no project code)
+    CheckModel {
+        /// A model.toml to use (default: the one Orange ships with)
+        #[arg(long, value_name = "FILE")]
+        settings: Option<PathBuf>,
+        #[command(flatten)]
+        model: ModelArgs,
     },
     /// Scan a project and write openapi.yaml and orange-plan.yaml
     Scan {
@@ -134,6 +166,8 @@ fn main() -> ExitCode {
             out,
             open,
             web_root,
+            dry_run,
+            model,
         } => {
             let options = scan::Options {
                 out: out.unwrap_or_else(|| audit::default_out(&dir)),
@@ -150,6 +184,15 @@ fn main() -> ExitCode {
                     if open && !audit::open(&done.report) {
                         eprintln!("  could not open a browser; open the report file yourself");
                     }
+                    if dry_run {
+                        match dryrun::run(&options, &done.outcome, &model) {
+                            Ok(text) => eprintln!("{text}"),
+                            Err(error) => {
+                                eprintln!("error: {error}");
+                                return ExitCode::from(EXIT_USAGE);
+                            }
+                        }
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(error) => {
@@ -162,6 +205,20 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Command::CheckModel { settings, model } => match dryrun::check_model(settings, &model) {
+            Ok(text) => {
+                eprintln!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(dryrun::ModelError::NoAnswer(text)) => {
+                eprintln!("no answer: {text}");
+                ExitCode::from(EXIT_NO_ANSWER)
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::from(EXIT_USAGE)
+            }
+        },
         Command::Scan {
             dir,
             out,
@@ -170,11 +227,8 @@ fn main() -> ExitCode {
             include_vendor,
             explain,
         } => {
-            if !no_llm && !orange_llm::is_built() {
-                eprintln!(
-                    "note: the LLM layer (prompts {}) is not built yet; running as --no-llm",
-                    orange_llm::PROMPT_VERSION
-                );
+            if !no_llm {
+                eprintln!("note: a scan does not ask a model yet; running as --no-llm");
             }
             let options = scan::Options {
                 root: dir,

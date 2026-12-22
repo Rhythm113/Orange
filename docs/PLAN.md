@@ -12,8 +12,9 @@ Phase 2 as 72c696e, Phase 1 as a14db39, Phase 0 as 01b6128; there is no remote a
 The direction changed on 2026-12-23 (D68): no more framework code in Rust. A model reads the
 framework, simple text files hold what it learned, and the engine turns code into an API spec and
 finds IDOR, RCE, SQL injection and the rest. Section 1.1 says what was wrong with the plan before.
-Next is Phase 4 (section 8), on the user's word. Decisions D1 to D72 are in section 14. Next free
-decision number: D73.
+Phase 4 (model connection, Bedrock first) is done 2026-12-23 and committed locally; criteria and results
+are in 8.12. It was tested against a stand-in server only, never against a real model. Phase 5 waits
+for the user. Decisions D1 to D82 are in section 14. Next free decision number: D83.
 
 ## 1. Goals
 
@@ -197,19 +198,22 @@ The trait below stays for languages. No pack for a framework is added (D68).
 
 ### 4.4 orange-llm
 
-- `Provider` trait: `complete(request) -> response + usage`, `capabilities()` (native JSON schema
-  output, prompt caching, max input), `price()`.
-- Adapters: `anthropic`, `openai_compat` (OpenAI; DeepSeek and others by base URL), `bedrock`.
-- Slice rendering, redaction, prompt assembly, output validation with one retry, result cache,
-  token budget, dry-run estimate (section 7).
+- `settings` reads `model.toml`, `prompts` the prompt files, `pages` cuts one question per page
+  function, `redact` takes secrets out, `answers` holds the answer types, `ask` does cache, budget,
+  check, second try and fallback, `provider` holds the connections.
+- Connections: Claude (Bedrock and Anthropic, through Anthropic's crate), Converse (every other
+  model on Bedrock), OpenAI-style (any address, also a model on this machine).
 - The only crate that reads API keys and the only crate that opens a network connection.
 
 ### 4.5 orange-cli
 
 - `orange audit <dir> [--out DIR] [--open]`: the simple way in (D58): scans and writes
   `report.html` in plain words next to the two YAML files.
-- `orange scan <dir> [--out DIR] [--no-llm] [--dry-run] [--show-slices] [--token-budget N]
-  [--provider P --model M] [--config FILE]`
+- `orange audit <dir> --dry-run [--provider P] [--model M]`: also writes every question a model
+  would get and says what the answers would cost. Sends nothing.
+- `orange check-model [--settings FILE] [--provider P] [--model M]`: one tiny question without
+  project code, to test key, region and model (D78).
+- `orange scan <dir> [--out DIR] [--no-llm]`
 - `orange graph <dir> --dump dot|json`
 - `orange eval <fixtures-dir>` (section 9) and `orange schema` (prints the plan JSON Schema).
 - Exit codes: 0 done, 1 bad usage or config, 2 scan finished with unresolved items because the
@@ -751,18 +755,19 @@ have their own prices. The 0.5 figure is a guess until it is measured.
 |---------|-----------|------------|
 | anthropic | the official `anthropic` Rust crate (beta, 0.1+, needs Rust 1.94.1+, async) | `ANTHROPIC_API_KEY` |
 | openai_compat | HTTPS chat-completions with a configurable base URL (OpenAI, DeepSeek, others) | `OPENAI_API_KEY` or `DEEPSEEK_API_KEY`, chosen by config |
-| bedrock | the same `anthropic` crate with its `bedrock` feature (Claude models on Bedrock) | the standard AWS environment variables and region |
+| bedrock | Claude: the same `anthropic` crate with its `bedrock` feature; other models: `aws-sdk-bedrockruntime`, Converse API (D76) | the standard AWS environment variables and region |
 
 Notes that shape the design:
 
 - Current Claude models reject `temperature` and cannot turn thinking fully off. Repeatable results
-  come from the cache, not from sampling settings; the adapter sets effort low for these questions.
-- JSON-schema-constrained output exists on Anthropic and OpenAI; DeepSeek has JSON mode only. So
-  `capabilities()` decides what the adapter turns on, and section 7.4 never depends on it.
+  come from the cache, not from sampling settings. The effort is a setting, medium at first; Phase 6
+  measures whether low is enough.
+- JSON-schema-constrained output exists on Anthropic and OpenAI; DeepSeek has JSON mode only. The
+  setting `strict_answers` turns it on per service, and section 7.4 never depends on it.
 - A question about exploitability can be declined by a provider's safety filter. That is handled as
   `unresolved: refusal`, not as an error.
-- The default model per provider and whether Bedrock must also serve non-Claude models are Phase 4
-  questions (section 15.2).
+- Default models are in `model.toml` (D75); other models on Bedrock go through Converse (D76).
+- Code goes only to the address of the service or to one written in `model.toml` (D80).
 
 ### 7.9 Secrets and redaction
 
@@ -779,8 +784,8 @@ Notes that shape the design:
      strings with credentials);
   4. long high-entropy string literals.
   The replacement is `<REDACTED:kind>`. `.env*` files themselves are never part of a slice.
-- Redaction is best effort and is described as such in the docs. `--dry-run --show-slices` lets the
-  user read what would leave the machine before any key is set.
+- Redaction is best effort and is described as such in the docs. `--dry-run` lets the user read what
+  would leave the machine before any key is set.
 
 ## 8. Phases
 
@@ -1444,6 +1449,86 @@ issues and look-alikes asked for below are still wanted in the fixture there.
 | AC3c.3 | The findings are compared with the D60 audit: found, missed and extra per class for the classes the rules cover; a sample of the extra ones is read by hand | the audit rerun; counts here, details in `orange-out/` | Agent |
 | AC3c.4 | Regression gate and all earlier results hold | `ci/ci.sh all`, eval baseline with the new fixture | Agent |
 
+### 8.12 Phase 4 - model connection (D73)
+
+Started 2026-12-23. Risk tier 2. Nothing in this phase needs a key, costs money or sends code: every
+test talks to a fake server on this machine. `orange audit` without `--dry-run` stays engine-only
+until Phase 5.
+
+#### Acceptance criteria (Phase 4)
+
+| # | Criterion | How it is checked |
+|---|-----------|-------------------|
+| AC4.1 | Prompts are text files a person can edit; a copy next to the results wins over the shipped one; a changed prompt changes the cache key | tests that edit a prompt file and read the request that would be sent |
+| AC4.2 | Bedrock works against a fake server with both sign-ins (AWS keys, Bedrock API key): model address, region, system part, answer format, usage | adapter tests that read the recorded request |
+| AC4.3 | Anthropic and OpenAI-compatible (any address, so also a local model) pass the same set of tests | the same tests run once per adapter |
+| AC4.4 | A refusal, a cut-off answer, a broken answer, a 429, a 5xx, a timeout and missing access each end as `unresolved` with a reason, and the run goes on; a broken answer is asked once more | one test per case |
+| AC4.5 | Secrets in the scanned code are replaced before anything is hashed, stored or sent | a seeded secret per rule of 7.9, searched for in requests, cache, dry-run files and output |
+| AC4.6 | The canary key never appears in stdout, stderr, output files, cache or error messages | canary test per adapter, also with a server that sends the key back in an error |
+| AC4.7 | An unchanged question is answered from the cache without a request; the budget stops before it is passed | request counts at the fake server |
+| AC4.8 | `orange audit DIR --dry-run` opens no connection, writes every request as a readable file, and prints pages, tokens and the price per model with the date of the prices | run on `shop` and `campus` with all network variables pointing at a closed port |
+| AC4.9 | No framework names in Rust outside the frozen files (D72); only `orange-llm` depends on network crates | `ci/ci.sh`, and a test that a planted name fails it |
+| AC4.10 | `ci/ci.sh all` passes; scores of `shop` and `campus` do not drop | `ci/ci.sh all` |
+
+#### Facts checked before building (2026-12-23)
+
+- Official `anthropic` crate 0.5.0 (Apache-2.0, beta). Its `bedrock` module covers the
+  `bedrock-runtime` address, both sign-ins and the default AWS credential search.
+- Claude Opus 5.6 and Sonnet 5.6 are on `bedrock-runtime` only. Model ids take a routing prefix:
+  `global.` (no extra price) or a region such as `us.` (10% more, data stays in that geography).
+- Opus 5.6 on Bedrock keeps prompts and answers for 30 days unless the account is cleared for zero
+  retention; with retention off, AWS rejects the request. The Bedrock page names Opus 5.5 as the
+  model to use when zero retention is needed.
+- Bedrock has no server-side fallback after a refusal and no automatic prompt caching, so the adapter
+  marks the cache point itself and a refusal ends as `unresolved`.
+- The AWS price page shows no figures without a browser. The price table uses Anthropic's list prices,
+  marked as such, until the user gives the AWS ones.
+
+#### Results (Phase 4, 2026-12-23)
+
+`ci/ci.sh` build, fmt, lint, test, text, names, openapi and eval pass: 135 tests. `shop` and `campus`
+still score 100% on every rule. The Docker proofs were not run again, because neither the fixtures nor
+the rules changed.
+
+| # | Result |
+|---|--------|
+| AC4.1 | met: a changed prompt file is used, never written over, and gives another cache key; the version is a hash of the text |
+| AC4.2 | met against the stand-in server: both sign-ins, address, region, system part, cache point, answer format, usage |
+| AC4.3 | met: the same tests run for six cases (Claude on Bedrock with each sign-in, another model on Bedrock with each sign-in, Anthropic, OpenAI-style) |
+| AC4.4 | met: refusal, cut-off, broken answer, 429, 500, 503, silence, closed port, no access; a broken answer is asked once more; missing access stops the run after one request instead of failing every page |
+| AC4.5 | met: 8 planted secrets are in no question and not on the screen; line numbers stay true |
+| AC4.6 | met, also with a server that sends the key back in its error |
+| AC4.7 | met: request counts at the stand-in; the budget check counts the worst case before each request |
+| AC4.8 | met on `shop` (34 questions) and `campus` (39); proxy and address variables pointed at a listener that counted 0 connections, which is stricter than a closed port |
+| AC4.9 | met: new CI stage `names`, which first proves it finds a planted name; a test walks Cargo.lock from every other crate |
+| AC4.10 | met |
+
+Not verified: no real model was asked. Whether AWS or Anthropic accept these requests is shown only by
+`orange check-model` with the user's key.
+
+Dry run of the production projects (nothing sent; the written questions were deleted afterwards):
+
+| Project | Questions | Tokens to the model | Price, Opus 5.6 | Sonnet 5.6 | Haiku 5.5 | Time |
+|---------|-----------|---------------------|-----------------|------------|-----------|------|
+| project A | 702 | 6.2 million | 46 USD | 23 USD | 1.15 USD | 12 s |
+| project B | 1,057 | 6.1 million | 56 USD | 28 USD | 1.40 USD | 15 s |
+
+These are estimates: three bytes per token and 1,500 tokens per answer are guesses until Phase 6
+measures them. The default budget of 300,000 tokens covers 37 and 46 of those pages, so Phase 5 needs
+an order (the riskiest pages first) and a budget from the user. In project A, 339 pages do not fit
+12,000 tokens with everything they call; each question names what was left out.
+
+Found and fixed on the way:
+
+- Anthropic's crate prefers a token from the environment over a key that was handed to it, and both
+  crates follow address variables without a word. A leftover variable could have sent a project's
+  code to an address nobody chose. Now D80.
+- The first redaction rule took a closing quote for an opening one and removed code from glued SQL
+  texts, which is where SQL injection shows. A test covers it.
+- Anthropic's crate switches `serde_json` to keep the order of keys, which changed the generated
+  schema file. The order is now fixed in the code.
+- Amazon's crate drops the message of an error type it does not know; Orange reads it from the reply.
+
 ## 9. Test plan
 
 ### 9.1 Fixture apps
@@ -1539,9 +1624,9 @@ phase.
 - The project config is `orange.toml` in the scan root (named in D2); CLI flags override it.
 - Outputs carry no timestamp, so runs are reproducible.
 - The Anthropic and Bedrock adapters use the official `anthropic` crate; this makes `orange-llm`
-  async (tokio). The Bedrock adapter serves Claude models on Bedrock.
-- Default Anthropic model `claude-opus-5-5`; any model can be set in config. Defaults for the other
-  providers are asked at Phase 4.
+  async (tokio). Other models on Bedrock use Amazon's crate (D76).
+- Default model `claude-opus-5-6` at Anthropic as on Bedrock (D75); any model can be set in
+  `model.toml`. The OpenAI-style connection has no default model.
 - Default token budget 300,000 per run, too small for a full audit (7.7), asked before
   Phase 5; cache under `<out>/.orange-cache`.
 - Fixtures are written for this project and are runnable in Docker.
@@ -1913,6 +1998,35 @@ The change of direction (2026-12-23):
   frozen: no new features. They give Phase 5 something exact to be measured against and keep
   `--no-llm` working on CodeIgniter 3. When the model path scores as well, they are deleted.
 
+Phase 4 (2026-12-23):
+
+- D73. (user, 2026-12-23) Bedrock is the first connection built. The others of 7.8 follow in the same
+  phase.
+- D74. (user, 2026-12-23) The crates of the model connection may be downloaded: `anthropic` 0.5.0,
+  `tokio`, `regex`, and Amazon's `aws-sdk-bedrockruntime` for D76, with what they need.
+- D75. (user, 2026-12-23) The default model on Bedrock is Claude Opus 5.6. AWS keeps prompts and
+  answers of this model for 30 days unless the account is cleared, so the dry run says so. The model
+  is a setting; Opus 5.5 can run without that.
+- D76. (user, 2026-12-23) Bedrock also serves models that are not Claude. Claude ids go through the
+  `anthropic` crate, every other id through the Converse API of Amazon's own crate.
+- D77. (made by the agent, tell me if it should change) One question per page function. It holds the
+  function, the functions with its access checks, the files it includes and what it calls up to three
+  calls deep. What does not fit is named in the question. The engine's own suspicions are not
+  mentioned, so that both can be compared.
+- D78. (made by the agent, tell me if it should change) `orange check-model` tests key, region and
+  model with one tiny question and no project code.
+- D79. (made by the agent, tell me if it should change) When the model declines a question, Claude
+  Opus 4.8 is asked once. Bedrock has no such step of its own. An empty `fallback_model` in
+  `model.toml` turns it off.
+- D80. (made by the agent, tell me if it should change) Where code is sent is decided in `model.toml`
+  only. When an environment variable names another address, Orange stops and says which one.
+- D81. (made by the agent, tell me if it should change) Phase 4 ships one prompt, `analyse.md`. The
+  prompts that learn a framework come with Phase 5, the closed questions with Phase 6. The price of
+  the dry run covers the page questions only.
+- D82. (made by the agent, tell me if it should change) The comments in `shop` and `campus` name the
+  seeded problems. Before a model is scored on them, those comments must be taken out of what it
+  sees; otherwise the score measures reading comments.
+
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
 
@@ -1937,7 +2051,7 @@ All answered on 2026-12-22:
 - Before Phase 3b: is Phase 3 committed first - answered: yes, committed locally as b8d388e.
 - Phase 2: answered, D37 to D40.
 - Phase 3: answered, D48 to D51.
-- Before Phase 4: which provider comes first; the default model per provider; whether Bedrock must
+- Before Phase 4: which provider comes first - answered, D73 to D76. It asked: the default model per provider; whether Bedrock must
   also serve non-Claude models (that needs the AWS SDK and the Converse API instead of the
   `anthropic` crate); the crates to download.
 - Before Phase 5: may the code of the production projects be sent to a hosted model, or only to a

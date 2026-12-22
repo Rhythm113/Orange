@@ -7,6 +7,7 @@
  * writes, so what passes here is what a user gets.
  */
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -191,15 +192,39 @@ fn scan_no_env_no_network() {
     }
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(stderr.contains("running as --no-llm"), "stderr: {stderr}");
+}
 
-    /* No network: the build has no crate that could open a connection. */
+/// The section of a package in Cargo.lock: the names it depends on.
+fn dependencies<'a>(lock: &'a str, package: &str) -> Vec<&'a str> {
+    let head = format!("\nname = \"{package}\"\n");
+    let start = lock
+        .find(&head)
+        .unwrap_or_else(|| panic!("{package} is locked"));
+    let section = lock[start..].split("\n\n").next().unwrap_or_default();
+    section
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('"')?.split(['"', ' ']).next())
+        .collect()
+}
+
+/// Only the model layer can open a connection (PLAN 4.4): no other crate of
+/// Orange may reach a network crate except through it.
+#[test]
+fn only_the_model_layer_depends_on_network_crates() {
     let lock = read(&repo_file("Cargo.lock"));
-    for name in NETWORK_CRATES {
-        assert!(
-            !lock.contains(&format!("\nname = \"{name}\"\n")),
-            "Cargo.lock contains the network crate `{name}`"
-        );
+    for package in ["orange-core", "orange-lang", "orange-graph", "orange-cli"] {
+        let mut pending = vec![package];
+        let mut seen = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if name == "orange-llm" || !seen.insert(name) {
+                continue;
+            }
+            assert!(!NETWORK_CRATES.contains(&name), "{package} reaches {name}");
+            pending.extend(dependencies(&lock, name));
+        }
+        assert!(seen.len() > 5, "{package}: the lock file was read");
     }
+    assert!(dependencies(&lock, "orange-llm").contains(&"reqwest"));
 }
 
 #[test]

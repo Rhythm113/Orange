@@ -44,6 +44,44 @@ Results go to `orange-out/<project name>/`:
 | `orange-plan.yaml` | tools: every finding with its evidence and checks |
 | `openapi.yaml` | tools: every page and parameter found |
 
+### See what a language model would be asked, and the price
+
+Later Orange will also ask a language model. You can already see every question
+and what the answers would cost. This sends nothing and needs no key:
+
+```bash
+cargo run --release -p orange-cli -- audit path/to/project --dry-run
+```
+
+It writes these into the results folder. You may change the last two; Orange
+uses your version and never writes over it:
+
+| File | For |
+|------|-----|
+| `dry-run/` | one text file per question, exactly as it would be sent |
+| `prompts/analyse.md` | the instructions for the model |
+| `model.toml` | which model, the token budget, prices |
+
+Passwords and keys in the code are replaced by `<REDACTED:...>`. That is best
+effort: look into `dry-run/` before you let any code leave your machine.
+
+To test your access to a model with one tiny question that holds no code of a
+project (it costs about a cent or less):
+
+```bash
+cargo run --release -p orange-cli -- check-model
+```
+
+The default is Claude Opus 5.6 on Amazon Bedrock. It needs the environment
+variables `AWS_REGION` and `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key), or
+your usual AWS sign-in. Never write a key into a file of Orange. `--provider
+anthropic` uses `ANTHROPIC_API_KEY`; `--provider openai` works with any service
+that speaks the OpenAI chat format, also a model on your own machine, whose
+address you write into `model.toml`.
+
+On Bedrock, AWS keeps questions and answers of Opus 5.6 for 30 days unless your
+account is cleared; Claude Opus 5.5 can run without that.
+
 ## State
 
 Phases 0 to 3 and 3b are done: for plain PHP projects (no framework) Orange
@@ -58,6 +96,10 @@ For CodeIgniter 3, Orange also finds every page with its address, parameters
 and login and role checks, and the broken access checks; the other problems are
 not looked for there yet, and the report says so. Other frameworks are only
 named.
+
+The connection to language models is built (Amazon Bedrock, Anthropic,
+OpenAI-style services and local models), but an audit does not use it yet, and
+it has been tested only against a stand-in server.
 
 Next, a language model will read the framework of a project and write down what
 it learned in simple text files that you can change, so a new framework needs no
@@ -124,7 +166,7 @@ roles = ["staff"]
   front-controller dispatch.
 - `.htaccess` deny rules are honoured as Apache would; on nginx those files are
   reachable.
-- There is no LLM layer; every scan runs as `--no-llm`.
+- No audit asks a model yet; every scan runs as `--no-llm`.
 
 ## Layout
 
@@ -133,7 +175,8 @@ roles = ["staff"]
 | `crates/orange-core` | plan and OpenAPI types, ids, YAML writer |
 | `crates/orange-lang` | language packs behind one trait (tree-sitter) |
 | `crates/orange-graph` | code graph, access rules and findings |
-| `crates/orange-llm` | LLM layer (from Phase 4) |
+| `crates/orange-llm` | the connection to language models |
+| `prompts/`, `model.toml` | what a model is told, and which one; made to be changed |
 | `crates/orange-cli` | the `orange` command |
 | `schemas/` | JSON Schema of the plan, vendored OpenAPI 3.1 schema |
 | `fixtures/` | projects the tests scan |

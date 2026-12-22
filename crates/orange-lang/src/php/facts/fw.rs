@@ -22,7 +22,7 @@ use tree_sitter::Node;
 use super::{
     Active, Alias, Body, Call, Container, Ctx, DynamicRead, Flags, FunctionDef, GuardSyntax,
     GuardTest, Include, IncludeTarget, InputRef, Lower, MethodCheck, Read, Scope, Sink, SiteKind,
-    input_for, is_write_query, line_of, unwrap_parens,
+    end_line_of, input_for, is_write_query, line_of, unwrap_parens,
 };
 use crate::framework::{CallRule, Denies, Detected, InputFrom, Meaning, Profile};
 
@@ -1582,6 +1582,7 @@ impl<'a> Lower<'a> {
             shown: format!("{class}::{name}"),
             entry_of: None,
             line: line_of(node),
+            end: end_line_of(node),
             body,
             params: params.iter().map(|p| p.name.clone()).collect(),
             ir: self.lower_body(block),

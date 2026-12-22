@@ -383,6 +383,7 @@ fn pseudo_entry(origin: &FunctionDef, index: usize, calls: &[String]) -> Functio
         shown: origin.shown.clone(),
         entry_of: Some(index),
         line: origin.line,
+        end: origin.end,
         body,
         params: Vec::new(),
         ir: Vec::new(),

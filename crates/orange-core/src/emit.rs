@@ -71,7 +71,11 @@ pub fn plan_json_schema() -> serde_json::Value {
 
 /// The schema as the text kept in `schemas/orange-plan.schema.json`.
 pub fn plan_json_schema_text() -> String {
-    let mut text = serde_json::to_string_pretty(&plan_json_schema())
+    /* Whether serde_json keeps or sorts keys depends on what other crates
+     * switch on, so the order is fixed here. */
+    let mut schema = plan_json_schema();
+    schema.sort_all_objects();
+    let mut text = serde_json::to_string_pretty(&schema)
         .unwrap_or_else(|_| unreachable!("a JSON value always serialises"));
     text.push('\n');
     text

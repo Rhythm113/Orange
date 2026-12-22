@@ -135,6 +135,8 @@ pub struct FunctionInfo {
     /// `<file>` for a file's top-level code.
     pub name: String,
     pub line: u32,
+    /// Last line; `u32::MAX` for top-level code (the whole file).
+    pub end: u32,
 }
 
 /// A call from one function to another, by index into `functions`.

@@ -1146,6 +1146,7 @@ impl<'a> Builder<'a> {
                 file: file.path.clone(),
                 name: "<file>".to_string(),
                 line: 1,
+                end: u32::MAX,
             });
             for (j, function) in file.functions.iter().enumerate() {
                 /* A pseudo entry is its function, seen from a page. */
@@ -1158,6 +1159,7 @@ impl<'a> Builder<'a> {
                     file: file.path.clone(),
                     name: function.shown.clone(),
                     line: function.line,
+                    end: function.end,
                 });
             }
         }

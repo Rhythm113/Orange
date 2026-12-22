@@ -2,8 +2,7 @@
 # Author: Rhythm113
 #
 # orange-llm: provider trait, adapters, redaction, cache and budget (PLAN 4.4).
-# The only crate allowed to read API keys or open a network connection. It has
-# no network dependency until Phase 5 (D10).
+# The only crate allowed to read API keys or open a network connection.
 
 [package]
 name = "orange-llm"
@@ -14,8 +13,19 @@ rust-version.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-# No dependencies yet. orange-core and the provider crates join in Phase 5.
 [dependencies]
+orange-core.workspace = true
+anthropic.workspace = true
+aws-config.workspace = true
+aws-sdk-bedrockruntime.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

@@ -298,6 +298,7 @@ pub(crate) struct FunctionDef {
     /// Set on a pseudo entry (D63): the function it is a copy of.
     pub entry_of: Option<usize>,
     pub line: u32,
+    pub end: u32,
     pub body: Body,
     /// Parameter names, in order, for the taint summary (D52).
     pub params: Vec<String>,
@@ -2148,6 +2149,7 @@ impl<'a> Lower<'a> {
                 shown: self.text(name).to_ascii_lowercase(),
                 entry_of: None,
                 line: line_of(node),
+                end: end_line_of(node),
                 body,
                 params,
                 ir: self.lower_body(body_node),
@@ -2291,6 +2293,12 @@ impl<'a> Lower<'a> {
 
 fn line_of(node: Node<'_>) -> u32 {
     u32::try_from(node.start_position().row)
+        .unwrap_or(u32::MAX - 1)
+        .saturating_add(1)
+}
+
+fn end_line_of(node: Node<'_>) -> u32 {
+    u32::try_from(node.end_position().row)
         .unwrap_or(u32::MAX - 1)
         .saturating_add(1)
 }

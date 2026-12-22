@@ -13,6 +13,8 @@
 #   test    the whole test suite
 #   text    every tracked or new file is ASCII and LF only (fixtures and
 #           vendored files excepted)
+#   names   no framework is named in Rust code (D68, D72): what Orange knows
+#           about a framework belongs in files a person can edit
 #   openapi scan the fixture apps and check each openapi.yaml with the
 #           second validator, redocly lint (D17); needs node and npm, and
 #           installs the pinned @redocly/cli into target/tools on first use
@@ -20,7 +22,7 @@
 #           when a number is worse than eval/baseline.json (D57)
 #   proofs  run the shop fixture in Docker and send one proof request per
 #           seeded issue (D48); needs Docker Desktop running; not in all
-#   all     build fmt lint test text openapi eval (default)
+#   all     build fmt lint test text names openapi eval (default)
 #
 # environment:
 #   CARGO_HOME  used to find cargo when it is not on PATH
@@ -98,6 +100,39 @@ stage_text() {
   return "$bad"
 }
 
+FRAMEWORKS='laravel|lumen|artisan|symfony|wordpress|codeigniter|ci3|drupal|joomla|yii2?|cakephp|zend|laminas|phalcon|fuelphp|magento|django|flask|fastapi|rails|sinatra|spring|struts|expressjs|express|nestjs|nextjs|aspnet'
+
+# The names in one file, as "line: text". A name counts as a word of its own.
+framework_names() {
+  grep -niE "(^|[^a-z0-9])($FRAMEWORKS)([^a-z0-9]|\$)" "$1"
+}
+
+stage_names() {
+  local bad=0 file probe
+  # The check must be able to fail: a planted name has to be found.
+  probe="$(mktemp)"
+  printf 'fn read_%s_routes() {}\n' "djan""go" > "$probe"
+  if ! framework_names "$probe" >/dev/null; then
+    echo "ci: the framework name check finds nothing" >&2
+    bad=1
+  fi
+  rm -f "$probe"
+  while IFS= read -r file; do
+    case "$file" in
+      # Written before the change of plan and frozen; Phase 5 replaces them.
+      crates/orange-lang/src/framework.rs|crates/orange-lang/src/php/mod.rs) continue ;;
+      crates/orange-lang/src/php/mvc.rs|crates/orange-lang/src/php/facts/fw.rs) continue ;;
+      crates/orange-cli/tests/audit.rs|crates/orange-cli/tests/codeigniter3.rs) continue ;;
+    esac
+    [ -f "$file" ] || continue
+    if framework_names "$file"; then
+      echo "ci: a framework is named in $file" >&2
+      bad=1
+    fi
+  done < <(git ls-files --cached --others --exclude-standard -- '*.rs')
+  return "$bad"
+}
+
 run_stage() {
   echo "== ci: $1"
   case "$1" in
@@ -106,10 +141,11 @@ run_stage() {
     lint) stage_lint ;;
     test) stage_test ;;
     text) stage_text ;;
+    names) stage_names ;;
     openapi) stage_openapi ;;
     eval) stage_eval ;;
     proofs) stage_proofs ;;
-    all) for s in build fmt lint test text openapi eval; do run_stage "$s"; done ;;
+    all) for s in build fmt lint test text names openapi eval; do run_stage "$s"; done ;;
     *) echo "ci: unknown stage '$1'" >&2; exit 1 ;;
   esac
 }

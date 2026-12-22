@@ -78,6 +78,10 @@ pub struct Outcome {
     pub plan: Plan,
     pub graph: orange_graph::CodeGraph,
     pub warnings: u32,
+    /// Functions, calls and includes, for cutting out the code of a page.
+    pub model: CodeModel,
+    /// The `.env` files of the project. Their values are secrets (PLAN 7.9).
+    pub env_files: Vec<String>,
     /// The frameworks found (D62), read by a pack or not.
     pub frameworks: Vec<Framework>,
 }
@@ -305,6 +309,12 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         plan,
         graph: analysis.graph,
         warnings,
+        model,
+        env_files: paths
+            .iter()
+            .filter(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with(".env")))
+            .cloned()
+            .collect(),
         frameworks: apps
             .iter()
             .map(|a| Framework {

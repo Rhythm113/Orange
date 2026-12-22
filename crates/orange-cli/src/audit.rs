@@ -21,7 +21,7 @@ use orange_core::emit::{self, EmitError};
 use orange_core::openapi::OpenApi;
 use orange_core::plan::{Candidate, Confidence, IssueClass, Origin, Plan, Status};
 
-use crate::scan::{self, Framework, Options, ScanError};
+use crate::scan::{self, Framework, Options, Outcome, ScanError};
 
 pub const REPORT_FILE: &str = "report.html";
 
@@ -223,6 +223,7 @@ fn blind_spots(root: &Path, frameworks: &[Framework]) -> Vec<String> {
 pub struct Audit {
     pub report: PathBuf,
     pub summary: String,
+    pub outcome: Outcome,
 }
 
 /// Where the results go when `--out` is not given: orange-out/<project>.
@@ -271,6 +272,7 @@ pub fn run(options: &Options) -> Result<Audit, ScanError> {
     Ok(Audit {
         report,
         summary: summary(&name, &outcome.plan, &found, &blind),
+        outcome,
     })
 }
 
