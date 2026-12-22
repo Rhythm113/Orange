@@ -14,8 +14,9 @@ The direction changed on 2026-12-23 (D68): no more framework code in Rust. A mod
 framework, simple text files hold what it learned, and the engine turns code into an API spec and
 finds IDOR, RCE, SQL injection and the rest. Section 1.1 says what was wrong with the plan before.
 Phase 4 (model connection, Bedrock first) is done 2026-12-23 and committed locally; criteria and results
-are in 8.12. It was tested against a stand-in server only, never against a real model. Phase 5 waits
-for the user. Decisions D1 to D83 are in section 14. Next free decision number: D84.
+are in 8.12. Of real models, only one on this machine was asked so far. Production code never leaves
+this machine (D84). Phase 5 waits for the user. Decisions D1 to D87 are in section 14. Next free
+decision number: D88.
 
 ## 1. Goals
 
@@ -1504,8 +1505,8 @@ the rules changed.
 | AC4.9 | met: new CI stage `names`, which first proves it finds a planted name; a test walks Cargo.lock from every other crate |
 | AC4.10 | met |
 
-Not verified: no real model was asked. Whether AWS or Anthropic accept these requests is shown only by
-`orange check-model` with the user's key.
+Not verified: no hosted model was asked. Whether AWS or Anthropic accept these requests is shown only
+by `orange check-model` with the user's key.
 
 Dry run of the production projects (nothing sent; the written questions were deleted afterwards):
 
@@ -1529,6 +1530,32 @@ Found and fixed on the way:
 - Anthropic's crate switches `serde_json` to keep the order of keys, which changed the generated
   schema file. The order is now fixed in the code.
 - Amazon's crate drops the message of an error type it does not know; Orange reads it from the reply.
+
+#### A real local model (2026-12-23, after D84)
+
+This machine: RTX 3070 Ti with 8 GB, 31 GB of memory, Ollama 0.40 with `qwen3.5:9b` (9.7 billion
+parameters, 6.6 GB). `orange check-model` works with it. Three problems showed up that the stand-in
+server could not show:
+
+- Ollama lists models that run on its maker's servers behind the same local address. The dry run would
+  have said that the code stays here. Now `local_only` and a question to Ollama (D85).
+- Ollama gives a question 4,096 tokens of room here and cuts a longer one without a word: of about 5,500
+  tokens it read 2,050. Orange would have reported "nothing found" for code nobody read. Now Orange
+  uses Ollama's own format and says how much room it needs; with other services it compares the
+  number of tokens read with the length of the question (D86).
+- With thinking on, two tiny pages took more than 70 seconds each and were stopped. With it off
+  (`effort = "low"`), six pages took 3 to 24 seconds each.
+
+First look at quality, on six pages of `shop` without their comments (D82), thinking off. This is a
+look, not a score: the answers were compared by hand and the lines were not checked by Orange.
+
+| Seeded on these pages | Found | Missed | Wrong |
+|---|---|---|---|
+| 6 | 3 (command execution, two SQL injections) | 3 (IDOR, a redirect, an XSS in a link) | 1 for certain: SQL injection claimed for a value cast to a number, on the page with the IDOR |
+
+The safe twin of the command-execution page was left alone, which is right. The engine alone finds all
+6. So this model is no replacement for the engine, and its use for frameworks is what Phase 5 has to
+measure.
 
 ## 9. Test plan
 
@@ -2034,6 +2061,18 @@ Repository (2026-12-23):
   repository uses SHA-256 ids, so the local history was converted from SHA-1 and put on top of the
   commit there that holds the LICENSE file. Contents, authors, dates and messages are the same; every
   id is new. Two old commit messages still name old ids: 01b6128 is now 7dcd2d6, a14db39 is 65611ac.
+- D84. (user, 2026-12-23) The code of the production projects goes only to a model on the user's own
+  machine. Hosted models are for the sample apps.
+- D85. (made by the agent, tell me if it should change) `local_only = true` in `model.toml` makes Orange
+  refuse every service and model that runs elsewhere, also a cloud model behind a local address. It is
+  set in the results folders of both production projects.
+- D86. (made by the agent, tell me if it should change) Ollama is asked in its own format, with the
+  room the question needs. A service that read clearly less than the question gives no answer but a
+  failure. `effort = "low"` switches thinking off there.
+- D87. (made by the agent, tell me if it should change) The report warns about what it could not read
+  without knowing a framework by name: no page found, code in another language, or more than a third
+  of the PHP files used by no page. Before, a project in an unknown framework got a report full of
+  zeros and no warning; that was found while correcting the README.
 
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
@@ -2063,7 +2102,9 @@ All answered on 2026-12-22:
   also serve non-Claude models (that needs the AWS SDK and the Converse API instead of the
   `anthropic` crate); the crates to download.
 - Before Phase 5: may the code of the production projects be sent to a hosted model, or only to a
-  model on the user's own machine; whose key; the token budget (7.7).
+  model on the user's own machine - answered, D84: only the own machine. Still open: whether a larger
+  local model may be downloaded; whether the sample apps may also be sent to a hosted model to
+  compare, and with whose key and budget (7.7).
 - Before Phase 8: which open-weight model, on which machine, and where training examples come from.
 - Phase 9: which third-party vulnerable apps to download; fuzz run time; release targets
   (Windows only, or Linux too for the server side).

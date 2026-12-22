@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use crate::request::{Failure, FailureKind, Request, Response};
 use crate::secret::Secret;
-use crate::settings::{ProviderKind, Settings, claude_name};
+use crate::settings::{ProviderKind, Settings, claude_name, is_local};
 
 /// Retries of a request the service was too busy for or did not answer.
 const RETRIES: u32 = 2;
@@ -92,7 +92,13 @@ impl Connection {
             ProviderKind::Anthropic => {
                 claude::Claude::anthropic(settings, model, access).map(Self::Claude)
             }
-            ProviderKind::Openai => openai::OpenAi::open(settings, model, access).map(Self::OpenAi),
+            ProviderKind::Openai => {
+                let mut connection = openai::OpenAi::open(settings, model, access)?;
+                if settings.address.as_deref().is_some_and(is_local) {
+                    connection.look(settings).await?;
+                }
+                Ok(Self::OpenAi(connection))
+            }
         }
     }
 

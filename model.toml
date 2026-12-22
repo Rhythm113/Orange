@@ -9,6 +9,10 @@
 # format, also a model on your own machine)
 use = "bedrock"
 
+# true: the code never leaves this machine. Orange then refuses every service
+# and every model that runs somewhere else.
+local_only = false
+
 # The most tokens one run may use, questions and answers together.
 token_budget = 300000
 # A page with more code than this is shown without its deepest functions, and
@@ -18,7 +22,8 @@ max_page_tokens = 12000
 max_answer_tokens = 16000
 # Only for the price estimate: what one answer usually takes.
 expected_answer_tokens = 1500
-# How hard the model thinks: low, medium, high.
+# How hard the model thinks: low, medium, high. With Ollama, low switches
+# thinking off, which makes a small model many times faster.
 effort = "medium"
 timeout_seconds = 300
 
@@ -37,7 +42,7 @@ fallback_model = "claude-opus-4-8"
 
 [openai]
 model = ""
-# For a model on your own machine, for example http://localhost:11434/v1
+# For a model on your own machine: http://localhost:11434/v1 is Ollama
 address = "https://api.openai.com/v1"
 # The name of the environment variable that holds the key, not the key.
 key_variable = "OPENAI_API_KEY"

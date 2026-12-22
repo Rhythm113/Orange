@@ -58,6 +58,8 @@ pub enum Effort {
 struct File {
     #[serde(rename = "use")]
     provider: ProviderKind,
+    #[serde(default)]
+    local_only: bool,
     token_budget: u64,
     max_page_tokens: u64,
     max_answer_tokens: u32,
@@ -120,6 +122,8 @@ pub struct Settings {
     pub address: Option<String>,
     pub key_variable: Option<String>,
     pub strict_answers: bool,
+    /// No code may leave this machine.
+    pub local_only: bool,
     pub token_budget: u64,
     pub max_page_tokens: u64,
     pub max_answer_tokens: u32,
@@ -177,6 +181,7 @@ impl Settings {
             }),
             address,
             model,
+            local_only: file.local_only,
             token_budget: file.token_budget,
             max_page_tokens: file.max_page_tokens,
             max_answer_tokens: file.max_answer_tokens,
@@ -185,6 +190,13 @@ impl Settings {
             timeout_seconds: file.timeout_seconds,
             prices: file.prices,
         };
+        if settings.local_only && !settings.runs_here() {
+            return Err(SettingsError::Invalid(format!(
+                "local_only is set, but {} ({}) does not run on this machine",
+                settings.model,
+                provider.as_str()
+            )));
+        }
         for (name, value) in [
             ("token_budget", settings.token_budget),
             ("max_page_tokens", settings.max_page_tokens),
@@ -196,6 +208,15 @@ impl Settings {
             }
         }
         Ok(settings)
+    }
+
+    /// The address is on this machine and the model does not say that it runs
+    /// elsewhere. Ollama passes models with a `cloud` tag on to its servers.
+    pub fn runs_here(&self) -> bool {
+        self.provider == ProviderKind::Openai
+            && self.address.as_deref().is_some_and(is_local)
+            && !self.model.ends_with(":cloud")
+            && !self.model.ends_with("-cloud")
     }
 
     /// The price of a model, with the extra for a regional address.
@@ -320,6 +341,22 @@ mod tests {
         ] {
             assert!(check_address(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn local_only_refuses_everything_that_runs_elsewhere() {
+        let file = SHIPPED
+            .replace("local_only = false", "local_only = true")
+            .replace("https://api.openai.com/v1", "http://localhost:11434/v1");
+        let parse = |provider, model| Settings::parse(&file, provider, model);
+        let openai = Some(ProviderKind::Openai);
+        assert!(parse(openai, Some("some-model:9b")).is_ok());
+        assert!(parse(openai, Some("some-model:cloud")).is_err());
+        assert!(parse(openai, Some("some-model:120b-cloud")).is_err());
+        assert!(parse(None, None).is_err(), "Bedrock");
+        assert!(parse(Some(ProviderKind::Anthropic), None).is_err());
+        let file = SHIPPED.replace("local_only = false", "local_only = true");
+        assert!(Settings::parse(&file, openai, Some("m")).is_err(), "OpenAI");
     }
 
     #[test]

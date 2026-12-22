@@ -51,6 +51,11 @@ pub struct Server {
 impl Server {
     /// Gives the replies in order; after the last one, status 500.
     pub fn start(replies: impl IntoIterator<Item = Reply>) -> Self {
+        Self::with_models(replies, "{}")
+    }
+
+    /// `models`: the answer to the question of Orange which models there are.
+    pub fn with_models(replies: impl IntoIterator<Item = Reply>, models: &'static str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
         let port = listener.local_addr().expect("an address").port();
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -62,7 +67,7 @@ impl Server {
             for stream in listener.incoming().flatten() {
                 let (seen, script) = (Arc::clone(&seen), Arc::clone(&script));
                 std::thread::spawn(move || {
-                    let _ = serve(stream, &seen, &script);
+                    let _ = serve(stream, &seen, &script, models);
                 });
             }
         });
@@ -81,6 +86,7 @@ fn serve(
     mut stream: TcpStream,
     seen: &Mutex<Vec<Got>>,
     script: &Mutex<VecDeque<Reply>>,
+    models: &str,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
@@ -109,6 +115,14 @@ fn serve(
         headers,
         body: String::from_utf8_lossy(&body).into_owned(),
     };
+    if got.line == "GET /api/tags" {
+        write!(
+            stream,
+            "HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{models}",
+            models.len()
+        )?;
+        return stream.flush();
+    }
     let echo = got.headers.join(" ").replace('"', "'");
     seen.lock().expect("lock").push(got);
     let next = script.lock().expect("lock").pop_front();

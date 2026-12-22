@@ -21,7 +21,7 @@ use orange_llm::provider::Access;
 use orange_llm::redact::Redactor;
 use orange_llm::request::Request;
 use orange_llm::secret::Secret;
-use orange_llm::settings::{ProviderKind, SHIPPED, Settings};
+use orange_llm::settings::{Effort, ProviderKind, SHIPPED, Settings};
 use serde_json::{Value, json};
 
 const CANARY: &str = "canary-key-0123456789";
@@ -418,6 +418,56 @@ fn silence_a_closed_port_and_a_wrong_reply_are_failures_with_a_reason() {
             "{service:?}: {error}"
         );
     });
+}
+
+#[test]
+fn a_cloud_model_behind_a_local_address_gets_no_code() {
+    let models = r#"{"models":[
+        {"name":"model-1:latest","remote_host":"https://elsewhere.example"},
+        {"name":"model-2:latest"}]}"#;
+    let own = json!({
+        "message": { "role": "assistant", "content": GOOD }, "done_reason": "stop",
+        "prompt_eval_count": 100, "eval_count": 20
+    });
+    let cut = json!({ "message": { "content": GOOD }, "done_reason": "length" });
+    let replies = [
+        Reply::Json(200, own.to_string()),
+        Reply::Json(200, cut.to_string()),
+    ];
+    let server = Server::with_models(replies, models);
+    let error = ask(&mut OpenAi.asker(&server)).expect_err("it runs elsewhere");
+    assert!(error.detail.contains("elsewhere.example"), "{error}");
+    assert!(server.got().is_empty(), "nothing was sent");
+
+    let mut settings = OpenAi.settings(&server);
+    settings.model = "model-2".into();
+    settings.effort = Effort::Low;
+    let mut asker = Asker::new(settings, OpenAi.access(), None).expect("starts");
+    ask(&mut asker).expect("this one runs here");
+    assert_eq!(asker.budget.used, 120);
+
+    /* Ollama is told how much room the question needs. */
+    let got = server.got();
+    assert_eq!(got[0].line, "POST /api/chat");
+    let body: Value = serde_json::from_str(&got[0].body).expect("JSON");
+    assert_eq!(body["options"]["num_ctx"], 12_000 + 16_000);
+    assert_eq!(body["options"]["num_predict"], 1000);
+    assert_eq!(body["format"], page_schema());
+    assert_eq!(body["think"], false);
+    let error = ask(&mut asker).expect_err("cut off");
+    assert_eq!(error.reason, UnresolvedReason::InvalidOutput);
+}
+
+#[test]
+fn a_question_the_service_cut_is_never_an_answer() {
+    /* The stand-in says it read 100 tokens. */
+    let server = Server::start(vec![OpenAi.reply(GOOD, "done"); 2]);
+    let mut asker = OpenAi.asker(&server);
+    let long = question(&"$a = f($b);\n".repeat(1000));
+    let result: Result<Answer<PageAnswer>, _> = asker.ask(&long, |_| Ok(()));
+    let error = result.expect_err("most of it was not read");
+    assert_eq!(error.reason, UnresolvedReason::ProviderError);
+    assert!(error.detail.contains("read only 100 tokens"), "{error}");
 }
 
 #[test]

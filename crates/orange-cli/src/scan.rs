@@ -16,7 +16,7 @@
  * comes from --web-root or is found as D19 says.
  */
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,8 @@ pub struct Outcome {
     pub model: CodeModel,
     /// The `.env` files of the project. Their values are secrets (PLAN 7.9).
     pub env_files: Vec<String>,
+    /// Files with code in a language Orange cannot read, by language.
+    pub other_code: BTreeMap<&'static str, usize>,
     /// The frameworks found (D62), read by a pack or not.
     pub frameworks: Vec<Framework>,
 }
@@ -310,6 +312,7 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         graph: analysis.graph,
         warnings,
         model,
+        other_code: other_code(&paths),
         env_files: paths
             .iter()
             .filter(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with(".env")))
@@ -410,6 +413,30 @@ fn detect_web_root(php_files: &[&String]) -> String {
         [only] => only.to_string(),
         _ => String::new(),
     }
+}
+
+/// Counts the files in languages that no pack reads.
+fn other_code(paths: &[String]) -> BTreeMap<&'static str, usize> {
+    let mut out = BTreeMap::new();
+    for path in paths {
+        let Some((_, ending)) = path.rsplit_once('.') else {
+            continue;
+        };
+        let language = match ending.to_ascii_lowercase().as_str() {
+            "py" => "Python",
+            "js" | "mjs" | "cjs" | "ts" | "jsx" | "tsx" => "JavaScript",
+            "java" | "jsp" | "kt" | "scala" => "Java",
+            "cs" | "cshtml" | "aspx" | "vb" => ".NET",
+            "rb" | "erb" => "Ruby",
+            "go" => "Go",
+            "pl" | "pm" | "cgi" => "Perl",
+            "ex" | "exs" => "Elixir",
+            "rs" => "Rust",
+            _ => continue,
+        };
+        *out.entry(language).or_insert(0) += 1;
+    }
+    out
 }
 
 fn is_php(path: &str) -> bool {

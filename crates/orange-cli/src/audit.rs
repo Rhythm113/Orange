@@ -13,7 +13,7 @@
  * the report has no script and loads nothing from the network.
  */
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -189,8 +189,9 @@ fn findings(plan: &Plan) -> Vec<Finding<'_>> {
 }
 
 /// What the project holds that Orange cannot read yet, in plain words.
-fn blind_spots(root: &Path, frameworks: &[Framework]) -> Vec<String> {
+fn blind_spots(root: &Path, outcome: &Outcome) -> Vec<String> {
     let mut out = Vec::new();
+    let frameworks: &[Framework] = &outcome.frameworks;
     for framework in frameworks {
         let name = &framework.title;
         let line = if framework.read {
@@ -206,16 +207,59 @@ fn blind_spots(root: &Path, frameworks: &[Framework]) -> Vec<String> {
             out.push(line);
         }
     }
-    if root.join("manage.py").is_file()
-        || root.join("requirements.txt").is_file()
-        || root.join("pyproject.toml").is_file()
-    {
-        out.push("Python code was NOT checked; Orange reads PHP only for now.".to_string());
+    /* A project without PHP, or one that is run by Node, is JavaScript;
+     * otherwise its scripts belong to the browser. */
+    let no_php = outcome.plan.run.files_scanned == 0;
+    for (language, files) in &outcome.other_code {
+        if *language != "JavaScript" || no_php || root.join("package.json").is_file() {
+            out.push(format!(
+                "{language} code was NOT checked ({files} files); Orange reads PHP only for now."
+            ));
+        }
     }
-    if root.join("package.json").is_file() {
-        out.push("JavaScript code was NOT checked; Orange reads PHP only for now.".to_string());
+    if outcome.plan.endpoints.is_empty() {
+        out.push(
+            "Orange found no page in this project, so NOTHING was checked. It may use a framework that Orange does not know."
+                .to_string(),
+        );
+    } else if frameworks.is_empty() {
+        let (unused, all) = unused_files(outcome);
+        if unused >= 3 && unused * 3 > all {
+            out.push(format!(
+                "{unused} of {all} PHP files belong to no page that Orange found, so they were NOT checked. The project may use a framework that Orange does not know."
+            ));
+        }
     }
     out
+}
+
+/// PHP files no page reaches through its calls and includes, and all PHP
+/// files. Many of them are a sign that pages were missed.
+fn unused_files(outcome: &Outcome) -> (usize, usize) {
+    let model = &outcome.model;
+    let all: BTreeSet<&str> = model.functions.iter().map(|f| f.file.as_str()).collect();
+    let mut next: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for call in &model.calls {
+        let (from, to) = (&model.functions[call.from], &model.functions[call.to]);
+        next.entry(&from.file).or_default().insert(&to.file);
+    }
+    for include in &model.includes {
+        if let Some(to) = &include.to_file {
+            next.entry(&include.from_file).or_default().insert(to);
+        }
+    }
+    let mut pending: Vec<&str> = Vec::new();
+    for endpoint in &outcome.plan.endpoints {
+        pending.push(&endpoint.handler.file);
+        pending.extend(endpoint.auth.guards.iter().map(|g| g.at.file()));
+    }
+    let mut used = BTreeSet::new();
+    while let Some(file) = pending.pop() {
+        if used.insert(file) {
+            pending.extend(next.get(file).into_iter().flatten());
+        }
+    }
+    (all.difference(&used).count(), all.len())
 }
 
 /// What `orange audit` did, for the closing lines on screen.
@@ -260,7 +304,7 @@ pub fn run(options: &Options) -> Result<Audit, ScanError> {
     let api = OpenApi::from_plan("Orange scan", &outcome.plan, None)?;
     emit::write_outputs(&options.out, &outcome.plan, &api)?;
     let name = project_name(&options.root);
-    let blind = blind_spots(&options.root, &outcome.frameworks);
+    let blind = blind_spots(&options.root, &outcome);
     let found = findings(&outcome.plan);
     let report = options.out.join(REPORT_FILE);
     std::fs::write(&report, html(&name, &outcome.plan, &found, &blind)).map_err(|source| {

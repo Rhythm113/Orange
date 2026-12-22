@@ -79,32 +79,61 @@ anthropic` uses `ANTHROPIC_API_KEY`; `--provider openai` works with any service
 that speaks the OpenAI chat format, also a model on your own machine, whose
 address you write into `model.toml`.
 
+To keep all code on your own machine, install [Ollama](https://ollama.com) and
+a model, and change these lines in the `model.toml` of the results folder:
+
+```toml
+use = "openai"
+local_only = true      # Orange refuses everything that runs elsewhere
+effort = "low"         # no long thinking; much faster
+
+[openai]
+model = "qwen3.5:9b"   # a name from `ollama list`
+address = "http://localhost:11434/v1"
+```
+
+Ollama also offers models that run on its own servers (their names end in
+`cloud`). With `local_only = true` Orange refuses those too.
+
 On Bedrock, AWS keeps questions and answers of Opus 5.6 for 30 days unless your
 account is cleared; Claude Opus 5.5 can run without that.
 
+## Which projects can it check?
+
+Orange is not built for one framework. The goal is any framework: a language
+model reads how a project is put together and writes that into simple text files,
+which you can correct. Orange's own engine then turns the code into the API spec
+and looks for the problems. A new framework needs no new version of Orange.
+
+That step is being built now. This is what works today, without a model:
+
+| Project | Finds pages, parameters, login and roles | Looks for problems |
+|---------|------------------------------------------|--------------------|
+| PHP without a framework | yes | all: code and command execution (RCE), SQL injection, script injection (XSS), path traversal, unsafe deserialization, open redirects, other users' records (IDOR), broken access checks |
+| CodeIgniter 3 | yes | broken access checks only |
+| CodeIgniter 4, Laravel, Symfony, WordPress | not yet | only in PHP files that are pages of their own |
+| Any other PHP framework | not yet | only in PHP files that are pages of their own |
+| Other languages | not yet | no |
+
+When Orange cannot read a project or a large part of it, the report says so under
+**"What was not checked"**. The zeros in such a report do not mean safe.
+
+CodeIgniter 3 was the first test case and gets no further special code. It now
+serves to measure how well the model step reads a framework.
+
 ## State
 
-Phases 0 to 3 and 3b are done: for plain PHP projects (no framework) Orange
-finds every page, its parameters, its login and role checks, and these
-problems: code and command execution (RCE), SQL injection, script injection
-(XSS), path traversal, unsafe deserialization, open redirects, access to other
-users' records (IDOR) and broken access checks. On the test shop it finds all
-23 seeded problems and flags none of the 30 safe look-alikes, and each of the
-23 was confirmed with a live request in Docker.
+- **Engine:** done for PHP without a framework. On the test shop it finds all 23
+  seeded problems and flags none of the 30 safe look-alikes; each of the 23 was
+  confirmed with a live request in Docker.
+- **Connection to language models:** built for Amazon Bedrock, Anthropic,
+  OpenAI-style services and models on your own machine. An audit does not use it
+  yet. A local model has answered; the hosted services were tested only against a
+  stand-in server.
+- **Next:** the model reads the framework and the pages (Phase 5), then helps to
+  find the problems in them (Phase 6).
 
-For CodeIgniter 3, Orange also finds every page with its address, parameters
-and login and role checks, and the broken access checks; the other problems are
-not looked for there yet, and the report says so. Other frameworks are only
-named.
-
-The connection to language models is built (Amazon Bedrock, Anthropic,
-OpenAI-style services and local models), but an audit does not use it yet, and
-it has been tested only against a stand-in server.
-
-Next, a language model will read the framework of a project and write down what
-it learned in simple text files that you can change, so a new framework needs no
-new version of Orange. The full plan, decisions and
-results are in [docs/PLAN.md](docs/PLAN.md).
+The full plan, decisions and results are in [docs/PLAN.md](docs/PLAN.md).
 
 ## For developers
 
@@ -152,11 +181,10 @@ roles = ["staff"]
 
 ## Known limits today
 
-- Plain PHP and CodeIgniter 3 only, until the model step exists; on another app Orange finds only the standalone PHP
-  files, and the report says so.
-- CodeIgniter 3: SQL injection, command execution, script injection and the
-  other data-flow problems are not looked for yet (Phase 6). When a settings
-  file is missing from the copy, a warning says what Orange assumed.
+- Frameworks: see "Which projects can it check?". The model step that will read
+  any framework is not finished.
+- CodeIgniter 3: when a settings file is missing from the copy, a warning says
+  what Orange assumed.
 - Guards are read from session checks, credential checks, functions and
   includes. A check Orange cannot read gives `auth.required: unknown`; name it
   in `orange.toml`.

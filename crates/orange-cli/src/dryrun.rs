@@ -159,7 +159,7 @@ fn summary(
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     let tokens_in: u64 = new.iter().map(|q| q.request.estimated_tokens()).sum();
     let tokens_out = count(new.len()) * settings.expected_answer_tokens;
-    let local = settings.address.as_deref().is_some_and(is_local);
+    let local = settings.runs_here();
 
     let mut t = String::from("DRY RUN: nothing was sent, no connection was opened.\n\n");
     let _ = writeln!(
@@ -206,6 +206,12 @@ fn summary(
         t.push_str("  price: none, the model runs on this machine and the code stays here\n");
     } else {
         prices(&mut t, settings, tokens_in, tokens_out);
+        if settings.address.as_deref().is_some_and(is_local) {
+            t.push_str(
+                "  NOTE: this model only looks local. Its name says it runs on the servers of its \
+                 maker, so the code would leave this machine.\n",
+            );
+        }
     }
 
     let mut used = 0;

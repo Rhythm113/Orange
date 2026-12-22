@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::{Access, CONNECT, RETRIES, error_text, kind_of_status, setup, tokens};
 use crate::request::{Failure, FailureKind, Request, Response, Stop, Usage};
 use crate::secret::Secret;
-use crate::settings::{Settings, is_local, is_openai_itself};
+use crate::settings::{Effort, Settings, is_local, is_openai_itself};
 
 /// A larger reply is not an answer.
 const MAX_REPLY: usize = 8 * 1024 * 1024;
@@ -34,6 +34,9 @@ pub(crate) struct OpenAi {
     strict: bool,
     /// OpenAI itself renamed the length limit; the others keep the old name.
     new_limit_name: bool,
+    /// Tokens of room to ask for, when Ollama answers at the address.
+    ollama_room: Option<u64>,
+    effort: Effort,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +106,71 @@ impl OpenAi {
             model: model.to_string(),
             strict: settings.strict_answers,
             new_limit_name: is_openai_itself(address),
+            ollama_room: None,
+            effort: settings.effort,
         })
+    }
+
+    /// Finds out whether Ollama answers at this address, and where it runs
+    /// the model: a copy of a cloud model can have any name. Ollama also gets
+    /// told how much room a question needs; it would cut a longer one
+    /// without a word.
+    pub async fn look(&mut self, settings: &Settings) -> Result<(), Failure> {
+        let Some(origin) = self
+            .url
+            .split_once("://")
+            .and_then(|(scheme, rest)| Some(format!("{scheme}://{}", rest.split('/').next()?)))
+        else {
+            return Ok(());
+        };
+        let call = self.client.get(format!("{origin}/api/tags"));
+        let Ok(reply) = call.timeout(CONNECT).send().await else {
+            return Ok(());
+        };
+        let list: Value = reply.json().await.unwrap_or_default();
+        let Some(models) = list["models"].as_array() else {
+            return Ok(());
+        };
+        let tagged = format!("{}:latest", self.model);
+        let elsewhere = models.iter().find_map(|m| {
+            let name = m["name"].as_str()?;
+            let same = name.eq_ignore_ascii_case(&self.model) || name.eq_ignore_ascii_case(&tagged);
+            m["remote_host"].as_str().filter(|h| same && !h.is_empty())
+        });
+        if let Some(host) = elsewhere
+            && settings.runs_here()
+        {
+            return Err(setup(format!(
+                "{} does not run on this machine but at {host}; choose another model",
+                self.model
+            )));
+        }
+        self.url = format!("{origin}/api/chat");
+        self.ollama_room = Some(
+            settings
+                .max_page_tokens
+                .saturating_add(u64::from(settings.max_answer_tokens)),
+        );
+        Ok(())
+    }
+
+    /// The same question in Ollama's own format.
+    fn ollama_body(&self, request: &Request, room: u64) -> Value {
+        let mut body = json!({
+            "model": self.model,
+            "stream": false,
+            "messages": [
+                { "role": "system", "content": request.prompt.text },
+                { "role": "user", "content": request.user.as_str() }
+            ],
+            "format": request.schema,
+            "options": { "num_ctx": room, "num_predict": request.max_answer_tokens }
+        });
+        /* Not every model can think, so it is only ever switched off. */
+        if self.effort == Effort::Low {
+            body["think"] = json!(false);
+        }
+        body
     }
 
     fn body(&self, request: &Request) -> Value {
@@ -132,10 +199,20 @@ impl OpenAi {
     }
 
     pub async fn complete(&self, request: &Request) -> Result<Response, Failure> {
-        let body = self.body(request);
+        let body = match self.ollama_room {
+            Some(room) => self.ollama_body(request, room),
+            None => self.body(request),
+        };
         let mut tried = 0;
         loop {
             let (failure, wait) = match self.send(&body).await {
+                Ok(response) if self.ollama_room.is_none() && was_cut(request, response.usage) => {
+                    return Err(setup(format!(
+                        "the service read only {} tokens of a longer question; give the model a \
+                         larger context, or lower max_page_tokens",
+                        response.usage.tokens_in
+                    )));
+                }
                 Ok(response) => return Ok(response),
                 Err(failed) => failed,
             };
@@ -181,6 +258,12 @@ impl OpenAi {
             let text = error_text(&bytes).unwrap_or_else(|| format!("status {status}"));
             return Err((Failure::new(kind_of_status(status), text), wait));
         }
+        if self.ollama_room.is_some() {
+            return ollama_response(&bytes).ok_or_else(|| {
+                let text = "the reply is not in the format of Ollama";
+                (Failure::new(FailureKind::Other, text), None)
+            });
+        }
         let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| {
             let text = "the reply is not in the OpenAI chat format";
             (Failure::new(FailureKind::Other, text), None)
@@ -206,6 +289,29 @@ impl OpenAi {
             stop,
         })
     }
+}
+
+fn ollama_response(bytes: &[u8]) -> Option<Response> {
+    let reply: Value = serde_json::from_slice(bytes).ok()?;
+    let count = |name: &str| tokens(reply[name].as_i64().unwrap_or(0));
+    Some(Response {
+        text: reply["message"]["content"].as_str()?.to_string(),
+        usage: Usage {
+            tokens_in: count("prompt_eval_count"),
+            tokens_out: count("eval_count"),
+        },
+        stop: match reply["done_reason"].as_str() {
+            Some("length") => Stop::CutOff,
+            _ => Stop::Done,
+        },
+    })
+}
+
+/// Code has three to five bytes per token. Far fewer tokens than that mean
+/// that the service dropped a part of the question.
+fn was_cut(request: &Request, usage: Usage) -> bool {
+    let bytes = u64::try_from(request.user.as_str().len()).unwrap_or(u64::MAX);
+    bytes > 6_000 && usage.tokens_in > 0 && usage.tokens_in < bytes / 7
 }
 
 fn network(error: &reqwest::Error) -> Failure {
