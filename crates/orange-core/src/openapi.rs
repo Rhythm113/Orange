@@ -87,6 +87,9 @@ pub struct TypeSchema {
     pub ty: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// The values the code accepts (D16).
+    #[serde(rename = "enum", skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -219,7 +222,7 @@ fn operation_for(endpoint: &Endpoint) -> Operation {
                     location: location_name(param.location).to_string(),
                     /* OpenAPI requires path parameters to be required. */
                     required: param.required || param.location == ParamIn::Path,
-                    schema: type_schema(&param.ty),
+                    schema: type_schema(&param.ty, &param.values),
                     inferred: true,
                 });
             }
@@ -278,9 +281,10 @@ fn request_body_for(endpoint: &Endpoint, fields: &[&PlanParameter]) -> Option<Re
             TypeSchema {
                 ty: "string".to_string(),
                 format: Some("binary".to_string()),
+                values: Vec::new(),
             }
         } else {
-            type_schema(&field.ty)
+            type_schema(&field.ty, &field.values)
         };
         properties.insert(field.name.clone(), schema);
         if field.required {
@@ -319,14 +323,22 @@ fn location_name(location: ParamIn) -> &'static str {
 
 /* A type name that JSON Schema does not know would make the document
  * invalid, so anything else falls back to string. */
-fn type_schema(ty: &str) -> TypeSchema {
+fn type_schema(ty: &str, values: &[String]) -> TypeSchema {
     let ty = if JSON_SCHEMA_TYPES.contains(&ty) {
         ty
     } else {
         "string"
     };
+    /* Enum values are strings from the code; on a non-string type they
+     * would make the document contradict itself. */
+    let values = if ty == "string" {
+        values.to_vec()
+    } else {
+        Vec::new()
+    };
     TypeSchema {
         ty: ty.to_string(),
         format: None,
+        values,
     }
 }

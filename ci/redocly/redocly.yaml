@@ -1,0 +1,28 @@
+# Orange - static analyser (Part 1): source code to a YAML test plan
+# Author: Rhythm113
+#
+# Redocly lint settings for the second OpenAPI validator (PLAN D17, AC1.5).
+# Every rule of the recommended set stays on as an error, except the five
+# below. Each of those asks for something Orange Part 1 does not know and
+# by design does not invent (PLAN 6.1).
+
+extends:
+  - recommended
+
+# No usage data leaves the machine (D17). The CI stage also sets
+# REDOCLY_TELEMETRY=off and DO_NOT_TRACK=1.
+telemetry: off
+
+rules:
+  # servers are written only when the user gives a base URL; never guessed.
+  no-empty-servers: off
+  # Until Phase 2 decides auth, an operation has no security key and says
+  # x-orange-auth: unknown (D21). Turn this back on in Phase 2.
+  security-defined: off
+  # A summary would be invented text; the method, path and
+  # x-orange-endpoint-id say what the operation is.
+  operation-summary: off
+  # The scanned project's licence is not Orange's to state.
+  info-license: off
+  # Responses are `default` only: Part 1 does not know response codes.
+  operation-4xx-response: off

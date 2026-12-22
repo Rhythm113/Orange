@@ -13,7 +13,10 @@
 #   test    the whole test suite
 #   text    every tracked or new file is ASCII and LF only (fixtures and
 #           vendored files excepted)
-#   all     build fmt lint test text (default)
+#   openapi scan the fixture apps and check each openapi.yaml with the
+#           second validator, redocly lint (D17); needs node and npm, and
+#           installs the pinned @redocly/cli into target/tools on first use
+#   all     build fmt lint test text openapi (default)
 #
 # environment:
 #   CARGO_HOME  used to find cargo when it is not on PATH
@@ -37,6 +40,29 @@ stage_build() { cargo build --workspace --all-targets --locked; }
 stage_fmt() { cargo fmt --all -- --check; }
 stage_lint() { cargo clippy --workspace --all-targets --locked -- -D warnings; }
 stage_test() { cargo test --workspace --locked; }
+
+# Fixture apps whose openapi.yaml must pass redocly lint (AC1.5).
+OPENAPI_FIXTURES="fixtures/php-plain/shop"
+
+stage_openapi() {
+  local tools="target/tools/redocly" out="target/tools/openapi-check" cli fixture name
+  cli="$tools/node_modules/@redocly/cli/bin/cli.js"
+  command -v node >/dev/null 2>&1 || { echo "ci: node not found (needed by the openapi stage)" >&2; return 1; }
+  # Reinstall only when the pinned lock file changed. No install scripts run.
+  if [ ! -f "$cli" ] || ! cmp -s ci/redocly/package-lock.json "$tools/package-lock.json"; then
+    mkdir -p "$tools"
+    cp ci/redocly/package.json ci/redocly/package-lock.json "$tools/"
+    npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund
+  fi
+  cargo build --locked -p orange-cli
+  rm -rf "$out"
+  for fixture in $OPENAPI_FIXTURES; do
+    name="$(echo "$fixture" | tr '/' '_')"
+    cargo run -q --locked -p orange-cli -- scan "$fixture" --out "$out/$name" --no-llm 2>/dev/null
+  done
+  REDOCLY_TELEMETRY=off REDOCLY_SUPPRESS_NOTIFICATIONS=true REDOCLY_SUPPRESS_UPDATE_NOTICE=true DO_NOT_TRACK=1 NO_COLOR=1 \
+    node "$cli" lint --config ci/redocly/redocly.yaml --format stylish "$out"/*/openapi.yaml
+}
 
 # Fixtures are scanned byte for byte and vendored files are not ours to
 # change, so both are left out of the text check.
@@ -67,7 +93,8 @@ run_stage() {
     lint) stage_lint ;;
     test) stage_test ;;
     text) stage_text ;;
-    all) for s in build fmt lint test text; do run_stage "$s"; done ;;
+    openapi) stage_openapi ;;
+    all) for s in build fmt lint test text openapi; do run_stage "$s"; done ;;
     *) echo "ci: unknown stage '$1'" >&2; exit 1 ;;
   esac
 }

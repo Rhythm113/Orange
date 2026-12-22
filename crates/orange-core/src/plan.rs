@@ -61,8 +61,13 @@ pub struct Run {
     /// Git HEAD of the scanned project, or null.
     pub commit: Option<String>,
     pub packs: Vec<String>,
+    /// Folder the URL paths start from, relative to `root`. `.` when it is
+    /// the scan root. Absent for packs without a web root. Since 1.1 (D20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_root: Option<String>,
     pub files_scanned: u32,
-    /// Files that did not parse fully or could not be read.
+    /// Files that did not parse fully or could not be read, and includes
+    /// that could not be resolved.
     pub warnings: u32,
     /// Absent with `--no-llm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,6 +194,10 @@ pub struct Parameter {
     #[serde(rename = "type")]
     pub ty: String,
     pub required: bool,
+    /// The values the code accepts, when it lists them (a front
+    /// controller's pages). Since 1.1 (D16, D20).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
     pub evidence: Loc,
 }
 

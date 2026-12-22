@@ -674,6 +674,13 @@
         "type": {
           "description": "A guess from the code: `integer` after a cast, otherwise `string`.",
           "type": "string"
+        },
+        "values": {
+          "description": "The values the code accepts, when it lists them (a front\ncontroller's pages). Since 1.1 (D16, D20).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -762,10 +769,17 @@
           "type": "string"
         },
         "warnings": {
-          "description": "Files that did not parse fully or could not be read.",
+          "description": "Files that did not parse fully or could not be read, and includes\nthat could not be resolved.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "web_root": {
+          "description": "Folder the URL paths start from, relative to `root`. `.` when it is\nthe scan root. Absent for packs without a web root. Since 1.1 (D20).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

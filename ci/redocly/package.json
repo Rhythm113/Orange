@@ -1,0 +1,10 @@
+{
+  "name": "orange-openapi-lint",
+  "private": true,
+  "description": "Orange CI tool: the second OpenAPI 3.1 validator (PLAN D17). Installed by ci/ci.sh openapi into target/tools/redocly.",
+  "author": "Rhythm113",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@redocly/cli": "2.98.0"
+  }
+}

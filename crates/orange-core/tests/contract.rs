@@ -84,6 +84,7 @@ fn example_plan() -> Plan {
             root: ".".to_string(),
             commit: Some("3f2a9c1".to_string()),
             packs: vec!["php-plain".to_string()],
+            web_root: Some(".".to_string()),
             files_scanned: 14,
             warnings: 0,
             llm: Some(LlmRun {
@@ -254,6 +255,7 @@ fn openapi_valid_example() {
                 location: ParamIn::Path,
                 ty: "string".to_string(),
                 required: false,
+                values: vec!["report".to_string(), "notes".to_string()],
                 evidence: "files.php:3".parse().expect("valid location"),
             },
             Parameter {
@@ -261,6 +263,7 @@ fn openapi_valid_example() {
                 location: ParamIn::File,
                 ty: "string".to_string(),
                 required: true,
+                values: Vec::new(),
                 evidence: "files.php:4".parse().expect("valid location"),
             },
             Parameter {
@@ -268,6 +271,7 @@ fn openapi_valid_example() {
                 location: ParamIn::Form,
                 ty: "int".to_string(),
                 required: false,
+                values: vec!["1".to_string()],
                 evidence: "files.php:5".parse().expect("valid location"),
             },
         ],
@@ -317,6 +321,11 @@ fn openapi_valid_example() {
     assert_eq!(
         post["parameters"][0]["required"], true,
         "path parameters are always required"
+    );
+    assert_eq!(
+        post["parameters"][0]["schema"]["enum"],
+        serde_json::json!(["report", "notes"]),
+        "values become an enum (D16)"
     );
     assert_eq!(post["x-orange-auth"], "unknown");
     assert!(

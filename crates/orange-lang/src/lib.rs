@@ -6,9 +6,16 @@
  * language and framework, each behind a cargo feature, so the rest of
  * Orange never names a grammar (D5, D6).
  *
- * Phase 0 covers parsing only. Lowering to the IR, route extraction and
- * the catalogues are added to this trait in Phases 1 to 3.
+ * A pack gets the whole project at once, because routes depend on more
+ * than one file: includes, functions defined elsewhere, a .htaccess two
+ * folders up. It returns the files it parsed, the routes it found and
+ * messages about the code. Catalogues of sources and sinks join the trait
+ * in Phase 3.
  */
+
+use std::collections::BTreeSet;
+
+use orange_core::ir::{Diagnostic, Route, SourceFile};
 
 #[cfg(feature = "php")]
 pub mod php;
@@ -35,15 +42,64 @@ pub struct ParsedFile {
     pub error_line: Option<u32>,
 }
 
+/// One file handed to a pack: its path relative to the scan root, with
+/// forward slashes, and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFile {
+    pub path: String,
+    pub source: Vec<u8>,
+}
+
+/// What a pack sees of the project.
+#[derive(Debug, Clone, Copy)]
+pub struct Project<'a> {
+    /// The files with this pack's extensions, sorted by path.
+    pub files: &'a [ProjectFile],
+    /// The files whose names the pack asked for (`aux_file_names`), sorted.
+    pub aux: &'a [ProjectFile],
+    /// Every file the scan walked, so an include can be checked against
+    /// files the pack does not parse.
+    pub all_paths: &'a BTreeSet<String>,
+    /// Folder URL paths start from, relative to the scan root, without a
+    /// trailing slash; empty when it is the scan root (D19).
+    pub web_root: &'a str,
+}
+
+/// What a pack found.
+#[derive(Debug, Default)]
+pub struct PackOutput {
+    pub files: Vec<SourceFile>,
+    pub routes: Vec<Route>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// For every file the pack parsed: its path and, in words, whether it
+    /// is an endpoint and why not. Printed by `orange scan --explain`.
+    pub explain: Vec<(String, String)>,
+}
+
 /// One language or framework that Orange can read.
 pub trait LanguagePack: Send + Sync {
     /// Pack name as written in the plan, for example `php-plain`.
     fn name(&self) -> &'static str;
 
-    /// File extensions this pack reads, lower case, without the dot.
+    /// File extensions this pack parses, lower case, without the dot.
     fn extensions(&self) -> &'static [&'static str];
 
+    /// Exact file names (not parsed) the pack also wants to read, such as
+    /// `.htaccess`.
+    fn aux_file_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether the pack uses a web root (D19). Only then does the scan
+    /// look for one and write `run.web_root`.
+    fn uses_web_root(&self) -> bool {
+        false
+    }
+
     fn parse(&self, source: &[u8]) -> Result<ParsedFile, LangError>;
+
+    /// Parses every file and finds the routes.
+    fn analyse(&self, project: &Project<'_>) -> PackOutput;
 }
 
 /// Every pack compiled into this build, in a fixed order.
@@ -73,14 +129,16 @@ pub(crate) fn parse_with(
 }
 
 /* Walks only into subtrees that contain an error, so a clean file costs
- * one check and a broken one a single path down the tree. */
+ * one check and a broken one a single path down the tree. It keeps going
+ * inside ERROR nodes: tree-sitter can wrap a whole file in an ERROR that
+ * starts at line 1 while the real fault sits much further down. */
 fn first_error_line(tree: &tree_sitter::Tree) -> Option<u32> {
     let mut node = tree.root_node();
     if !node.has_error() {
         return None;
     }
     loop {
-        if node.is_error() || node.is_missing() {
+        if node.is_missing() {
             break;
         }
         let mut cursor = node.walk();
@@ -94,4 +152,57 @@ fn first_error_line(tree: &tree_sitter::Tree) -> Option<u32> {
     }
     let row = u32::try_from(node.start_position().row).unwrap_or(u32::MAX - 1);
     Some(row + 1)
+}
+
+/// The folder part of a project path: `a/b/c.php` -> `a/b`, `c.php` -> ``.
+pub(crate) fn parent_dir(path: &str) -> &str {
+    path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
+}
+
+/// Joins a project folder and a relative path and removes `.` and `..`.
+/// None when the result would leave the scan root or is absolute.
+pub(crate) fn join_normalize(dir: &str, relative: &str) -> Option<String> {
+    if relative.starts_with('/') || relative.contains(':') || relative.contains('\\') {
+        return None;
+    }
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for part in relative.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_normalize_handles_dots_and_refuses_escapes() {
+        assert_eq!(
+            join_normalize("public/pages", "../../inc/db.php").as_deref(),
+            Some("inc/db.php")
+        );
+        assert_eq!(
+            join_normalize("", "./a/./b.php").as_deref(),
+            Some("a/b.php")
+        );
+        assert_eq!(
+            join_normalize("public", "x.php").as_deref(),
+            Some("public/x.php")
+        );
+        assert_eq!(join_normalize("public", "../../etc/passwd"), None);
+        assert_eq!(join_normalize("public", "/etc/passwd"), None);
+        assert_eq!(join_normalize("public", "C:/x.php"), None);
+        assert_eq!(parent_dir("a/b/c.php"), "a/b");
+        assert_eq!(parent_dir("c.php"), "");
+    }
 }

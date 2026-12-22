@@ -6,10 +6,12 @@
 
 Author: Rhythm113
 
-Status: Phase 0 (walking skeleton) is done (2026-12-22): all seven acceptance criteria are met,
-results in section 8.2. Committed locally as 01b6128; there is no remote and nothing is pushed. Decisions D1
-to D15 are in section 14. Phase 1 (php-plain routes to OpenAPI) is next and starts on the user's
-word; its questions are in section 15.2. Next free decision number: D16.
+Status: Phase 1 (php-plain routes to OpenAPI) is done (2026-12-22): all seven criteria met,
+results in section 8.3; an audit on the user's two production projects (section 8.4) found four
+problems, now fixed. Phase 1 and the audit fixes are not committed. Phase 0 is done, committed
+locally as 01b6128; there is no remote and nothing is pushed. Decisions D1 to D36 are in section
+14; the phase order stays as planned (D36). Phase 2 (code graph, guards and roles) starts on the
+user's word. Next free decision number: D37.
 
 ## 1. Goals
 
@@ -283,10 +285,12 @@ evidence list is printed from.
 - Responses are `default` only. Part 1 does not know response shapes and does not invent them.
 - `servers` comes from `orange.toml` (`base_url`) or is left out. Deployment facts are not guessed.
 
-### 6.2 orange-plan.yaml (draft, schema_version 1.0)
+### 6.2 orange-plan.yaml (draft, schema_version 1.1)
+
+1.0 was the Phase 0 schema; 1.1 added `parameters[].values` and `run.web_root` (D20).
 
 ```yaml
-schema_version: "1.0"          # major.minor. Part 2 refuses an unknown major.
+schema_version: "1.1"          # major.minor. Part 2 refuses an unknown major.
 generator:
   name: orange
   version: "0.1.0"
@@ -296,6 +300,7 @@ run:
   root: "."                    # every evidence path is relative to this
   commit: "3f2a9c1"            # git HEAD of the scanned project, or null
   packs: [php-plain]
+  web_root: public             # since 1.1; "." when it is the scan root; absent for packs without one
   files_scanned: 14
   warnings: 0                  # files that did not parse fully, unresolved includes
   llm:                         # absent with --no-llm
@@ -321,7 +326,8 @@ endpoints:
     handler: {file: string, line: int, function: string}
     parameters:
       - {name: string, in: query|path|header|cookie|form|json|file, type: string,
-         required: bool, evidence: "file:line"}
+         required: bool, values: [strings], evidence: "file:line"}
+                               # values since 1.1, only when the code lists them (D16)
     body: null | {content_type: string, fields: [parameter names]}
     auth:
       required: true | false | unknown
@@ -715,7 +721,7 @@ Each phase ends with something that runs:
 | AC0.6 | Two runs on the same input give byte-identical outputs | test `scan_deterministic` | Agent |
 | AC0.7 | The scan needs no API key and opens no network connection | test `scan_no_env_no_network` (keys unset, LLM crate not called) | Agent |
 
-### 8.1 Phase 1 - php-plain routes to OpenAPI (Milestone 1)
+### 8.1 Phase 1 - php-plain routes to OpenAPI (Milestone 1) - done 2026-12-22
 
 #### Acceptance criteria (Phase 1)
 
@@ -725,7 +731,7 @@ Each phase ends with something that runs:
 | AC1.2 | Include-only files and files in excluded or denied directories are not endpoints | decoy files in the fixture, same test | Agent |
 | AC1.3 | Methods match the truth (from REQUEST_METHOD checks and the superglobals read) | test `php_plain_methods` | Agent |
 | AC1.4 | Parameters read in the handler or in functions it reaches are listed with location; at least 95% of the fixture's, every miss named in the results | test `php_plain_params`, number in results | Agent |
-| AC1.5 | `openapi.yaml` validates against the OpenAPI 3.1 schema and in a second, independent validator | test `openapi_valid_shop`; second validator chosen at phase start | Agent |
+| AC1.5 | `openapi.yaml` validates against the OpenAPI 3.1 schema and in a second, independent validator | test `openapi_valid_shop`; `ci/ci.sh openapi` runs `redocly lint` with no errors (D17) | Agent |
 | AC1.6 | A PHP file that does not parse gives a warning with file:line and the scan continues | test `php_parse_error_continues` | Agent |
 | AC1.7 | The user opens the generated spec in a viewer and the endpoints read correctly | the user's own check | User |
 
@@ -841,6 +847,181 @@ D11 to D15 in section 14, taken by the agent; the user can overturn any of them.
 - Not verified on Linux. Part 2 runs on a server, so a Linux build is checked at the latest in
   Phase 9.
 
+### 8.3 Phase 1 results (2026-12-22, D16 to D29)
+
+#### Built
+
+- `crates/orange-lang/src/php/facts.rs` (1,522 lines): lowers one PHP file to the Phase 1 facts:
+  request reads with their key, line, cast and optional flags; includes (literal, `__DIR__` and
+  `dirname()` forms, array-map and allowlisted dispatch, from-input, unknown); calls by plain name;
+  method checks; front-controller dispatches; output; `php://input`; the direct-access guard. Each
+  fact carries its method branch and dispatch branch.
+- `crates/orange-lang/src/php/routes.rs` (626 lines): reach per entry file (breadth first, at most
+  20,000 bodies), include resolution as D24, the endpoint rules of D22, methods of D23,
+  parameters, body and enum values of D25 and D16.
+- `crates/orange-lang/src/lib.rs`: the `LanguagePack` trait now takes the whole project
+  (`Project`: files, `.htaccess` files, every walked path, web root) and returns files, routes and
+  diagnostics (`PackOutput`). `php/mod.rs` parses `.php`, `.inc`, `.phtml` (D26) and exposes
+  `analyse_with_roles` for tests.
+- `crates/orange-core`: `ir::Route` and `ir::Diagnostic`; plan schema 1.1 (`values`,
+  `run.web_root`, D20); OpenAPI `enum` on string parameters.
+- `crates/orange-graph`: routes become endpoints with stable ids, unique operation ids (D29) and
+  auth unknown (D21).
+- `crates/orange-cli`: `--web-root DIR` and auto-detection (D19), `--include-vendor` (D18),
+  diagnostics printed and counted.
+- `fixtures/php-plain/shop`: 21 PHP files (13 endpoints on 8 paths, 8 decoys under the web root,
+  2 skipped vendor files, includes outside the web root), `expected.yaml` written before the
+  analysis, `README.md` listing what each file tests.
+- `ci/ci.sh openapi` and `ci/redocly/` (`package.json`, `package-lock.json` pinning
+  `@redocly/cli` 2.98.0 by sha512, `redocly.yaml`, D27). `all` now includes it (D28).
+- `crates/orange-lang/examples/sexp.rs`: developer tool that prints a PHP parse tree.
+
+#### Acceptance
+
+| # | Result | Evidence |
+|---|--------|----------|
+| AC1.1 | met | test `php_plain_endpoints`: 13 of 13 endpoints found, 0 extra (recall and precision 100%) |
+| AC1.2 | met | test `php_plain_decoys_are_not_endpoints`: the 8 decoys and the 2 vendor files are not endpoints; the vendor files are not read at all |
+| AC1.3 | met | test `php_plain_methods`: method sets of all 8 paths match |
+| AC1.4 | met | test `php_plain_params`: 29 of 29 parameters found (100%), 0 extra; type, required, values and body content type all match too |
+| AC1.5 | met | test `openapi_valid_shop` (OpenAPI 3.1 JSON Schema) and `ci/ci.sh openapi` (`redocly lint`, 0 errors) |
+| AC1.6 | met | test `php_parse_error_continues`: `warning: inc/broken.php:7: syntax error ...`, and the clean file next to it is still an endpoint |
+| AC1.7 | met (the user, 2026-12-22: "looks right") | `orange-out/shop-openapi.html` and `orange-out/openapi.yaml` (built offline by `redocly build-docs --inlineBundle`; `orange-out/` is git-ignored and no CI stage touches it) |
+
+Phase 1 is done: every criterion is met.
+
+#### Tests
+
+- `ci/ci.sh all` passes: 45 tests, 0 failed (orange-cli 8 Phase 1 and 9 end-to-end, orange-core
+  7 unit and 5 contract, orange-graph 2, orange-lang 14), clippy and rustfmt clean, text check,
+  `redocly lint` valid.
+- From a clean copy (69 files, empty build and tool folders): all stages pass in 63 s, including
+  `npm ci` of the pinned Redocly package (1 package, 1 s).
+- Validators shown able to fail: `redocly lint` rejects the shop spec with one `operationId`
+  duplicated (exit 1, `operation-operationId-unique`); the contract tests' negative cases from
+  Phase 0 still pass.
+- Unit tests for the patterns the fixture does not use: array-map dispatch, allowlisted dynamic
+  include, dynamic include from input (warning), unresolved include (warning), negative check
+  without exit, method alias with `strtoupper` and an `!in_array` guard, `defined() or die` and the
+  `__FILE__`/`PHP_SELF` guard, case-insensitive function resolution that prefers included files.
+
+Baselines (this machine), compared with Phase 0:
+
+| What | Phase 0 | Phase 1 | Change |
+|------|---------|---------|--------|
+| Tests | 25 | 45 | +20 |
+| `ci/ci.sh all` from a clean copy | 46 s | 63 s | +17 s (now includes the openapi stage) |
+| Release binary | 2,567,168 bytes | 2,929,152 bytes | +14.1% |
+| Crates in Cargo.lock | 125 | 125 | 0 |
+| Scan of `php-plain/shop`, release build | - | median 30 ms of 5 runs (29 to 98) | new |
+
+The release binary grew 14.1%, over the 10% margin. The growth is the new analysis code
+(about 2,100 lines in orange-lang); no dependency was added. Reported, not a defect.
+
+#### Decisions while building
+
+D27 to D29 in section 14, taken by the agent; the user can overturn any of them.
+
+#### Deviations
+
+- The facts are a Phase 1 shape private to the PHP pack, not the IR of PLAN 5.1 (statements, CFG).
+  `ir` in orange-core gained `Route` and `Diagnostic` only. Phase 2 builds the statement IR.
+- Class methods and method calls (`$obj->m()`, `A::m()`) are not read, as D24 says. Parameters
+  read only inside class methods are missed.
+- `match` expressions are not recognised as a dispatch; only `switch`, array maps and allowlisted
+  dynamic includes are (D16).
+- Two tests written in this phase had wrong expected values (the number of distinct paths, and
+  the order of operation ids); the tests were corrected, not the code. One Phase 0 test hard-coded
+  schema version "1.0"; it now compares with the constant, which D20 raised to "1.1".
+- The `openapi` stage keeps its tools in `./target/tools` even when `CARGO_TARGET_DIR` points
+  elsewhere.
+
+#### Gotchas
+
+- `@redocly/cli` 2.98 is one bundled package with no dependencies; telemetry is on by default and
+  is switched off by `REDOCLY_TELEMETRY=off` and `telemetry: off` in the config, which the stage
+  and `ci/redocly/redocly.yaml` both set.
+- Redocly's `recommended` set reports five rules that ask for facts Orange does not invent
+  (servers, security, summaries, license, 4xx responses); they are off in `redocly.yaml` with the
+  reason next to each. With only the specification rules, the shop spec was valid from the first
+  run.
+- `ci/ci.sh openapi` empties `target/tools/openapi-check` on every run. The first viewer for
+  AC1.7 was built there and was deleted by the next CI run before the user saw it; it now lives
+  in `orange-out/`.
+- tree-sitter 0.27 takes `u32` child indexes while `named_child_count` returns `usize`.
+- In tree-sitter-php, `die;` alone parses as a `name`, `die('x')` as a call, and `exit;` as an
+  `exit_statement`; all three end the request.
+
+#### Left open
+
+- `security-defined` in `redocly.yaml` must be switched back on in Phase 2, when auth is decided.
+- Dispatch targets inside the web root are not endpoints (D16), but they can be requested directly,
+  skipping the front controller's guard. Phase 2 should look for that as broken access control.
+- `.htaccess` deny rules hold on Apache only; on nginx those files are reachable.
+- Required-ness follows D25 mechanically. In `download.php`, a reader would call `name` and
+  `X-Api-Key` required (the code fails without them); the rule says optional because both sit in
+  `??` or `filter_input`. The fixture states the rule's answer; this is a known limit of D25.
+- Not verified on Linux (unchanged from Phase 0).
+
+### 8.4 Phase 1 audit on the user's production projects (2026-12-22, D30 to D35)
+
+The user put two production projects in `projects/` to audit Orange against real code (D30). They
+never enter git and this plan names them only as project A and project B, with counts (D31).
+Scan output and logs stay in `orange-out/audit/`, which is git-ignored.
+
+What they are: both are CodeIgniter 3 applications (A: 3.1.13, about 1,190 PHP files and 112
+controller files; B: 3.1.10, about 820 PHP files and 72 controller files). Every page is a
+controller action reached through `index.php`, which the php-plain pack does not model: by a
+count of public and unmarked controller methods, A has about 728 actions and B about 1,337.
+
+#### What the scan found, before and after the fixes
+
+| | A before | A after | B before | B after |
+|---|---|---|---|---|
+| Endpoints (standalone PHP files) | 3 | 6 | 5 | 5 |
+| Scan time, release build | 22.5 s | 1.4 s | 17.4 s | 1.3 s |
+| Warnings | 345 | 6 | 65 | 7 |
+| Notes | 1,258 | 7 | 816 | 5 |
+
+Every endpoint found was checked by hand and is a real, directly requestable file: the
+CodeIgniter `index.php`, a third-party editor's sample pages, a maintenance script, and four
+template files of a third-party CRUD library whose folder no `.htaccess` covers. Every other PHP
+file outside a denied folder was checked through `--explain`; the library and partial verdicts are
+right (class files, config arrays, font tables).
+
+#### Problems found and fixed (each with a regression test)
+
+1. A page that reads `$_POST` as a whole (`foreach ($_POST ...)`) and echoes it was judged a
+   partial, because only reads with a literal key counted as request input. A whole-array read is
+   request input under D22 and D23 (D35). Test `whole_array_reads_are_request_input`. This found
+   one more real endpoint in A (it reflects POST values without escaping).
+2. Files a `.htaccess` denies or a guard blocks were still followed through their includes and
+   calls. That cost most of the scan time and gave most of the warnings, from folders nobody can
+   request (D32).
+3. One note per denied file: 1,189 lines on A. Now one note per denied folder (D33).
+4. The reported syntax-error line could be line 1 when tree-sitter wraps a whole file in an ERROR;
+   now the innermost error is reported. On a real file the line moved from 1 to 108, where PHP
+   8.4's own linter puts it. Test `php_parse_error_line_is_the_innermost_error`.
+
+Added: `orange scan --explain` prints one verdict per parsed file (D34), so an audit can be checked
+file by file.
+
+#### Known limits found, not fixed
+
+- tree-sitter-php reads a constant named `SELF` as the `self` keyword: `echo 'x'.SELF;` is valid
+  PHP but parses with an error, so CodeIgniter's `index.php` gets a syntax warning on both
+  projects. The file is still read; the statement around the error may be lost. This is in the
+  grammar, not in Orange.
+- Remaining warnings are includes built from constants (`BASEPATH . '...'`), which Phase 1 does
+  not evaluate.
+- The php-plain pack cannot see CodeIgniter controller actions. On these two projects it covers
+  well under 1% of the real endpoints. A CodeIgniter 3 pack is needed (section 15.2).
+
+#### Tests
+
+- `ci/ci.sh all` passes: 48 tests (3 new), all stages including `redocly lint`. The shop fixture
+  results are unchanged (13 of 13 endpoints, 29 of 29 parameters).
+
 ## 9. Test plan
 
 ### 9.1 Fixture apps
@@ -897,8 +1078,9 @@ are not tuned on them without saying so.
 - Phase 9: fuzz targets for lowering (any byte string must not panic), redaction and YAML writing,
   run in a Linux container; a large-repo timing run.
 
-Baselines: build time, test count and binary size are in section 8.2 (Phase 0). Accuracy baselines
-are recorded after Phase 3 and compared every phase.
+Baselines: build time, test count and binary size are in sections 8.2 (Phase 0) and 8.3 (Phase 1).
+Endpoint and parameter accuracy on `php-plain/shop` is 100% as of Phase 1 (8.3). Finding accuracy
+baselines are recorded after Phase 3 and compared every phase.
 
 ## 10. Dev environment (checked on this machine, 2026-12-22)
 
@@ -1035,6 +1217,98 @@ Decisions made while building Phase 0 (2026-12-22), taken by the agent, open to 
 - D15. The built-in roles `anonymous` and `authenticated` are always written to the plan, also for
   a project with no endpoints, so Part 2 can rely on them being present.
 
+Decisions at the start of Phase 1 (2026-12-22):
+
+- D16. Front controllers (`index.php?page=x`) are one endpoint with their dispatch parameter. When
+  the dispatch is a `switch` or an array map over string literals, or a dynamic include guarded by
+  an `in_array` allowlist of literals, those values become an enum on the parameter, and the files
+  it includes are not separate endpoints; their parameters join the front controller's, as
+  optional. A dispatch Orange cannot read gives a warning and is checked in Phase 3 as path
+  traversal (answered 2026-12-22).
+- D17. The second OpenAPI validator is `@redocly/cli` lint (npm, MIT, 2.98.0), run by the
+  `ci/ci.sh openapi` stage, installed under the build folder on F: and pinned by a committed lock
+  file. Its telemetry and update check are switched off (answered 2026-12-22).
+- D18. `vendor/` and `node_modules/` are skipped at any depth by default: not parsed, never
+  endpoints. `--include-vendor` reads them again (answered 2026-12-22).
+- D19. `--web-root DIR` sets the web root, a folder inside the scan root. Without it the scan root
+  is the web root, unless the scan root has no PHP file of its own and exactly one of `public/`,
+  `public_html/`, `htdocs/`, `www/` contains PHP files: then that folder is used and stderr says
+  so. Files outside the web root are read for includes and functions but are never endpoints
+  (answered 2026-12-22).
+
+Rules Phase 1 implements, taken by the agent at the start of the phase, open to the user. The
+fixture's ground truth (`expected.yaml`) is written against these rules and a reading of the code:
+
+- D20. The plan schema becomes 1.1: an optional `values` list on a parameter (the enum of D16) and
+  an optional `run.web_root`. Both are new optional fields, so the minor version rises (PLAN 6.2).
+- D21. Phase 1 does not look for guards, so every endpoint has `auth.required: unknown`, no roles
+  and no guards, and openapi.yaml marks it `x-orange-auth: unknown`. Writing `false` before Phase 2
+  would claim that no guard exists.
+- D22. A `.php` file under the web root is an endpoint unless: a `.htaccess` in its folder or a
+  folder above (inside the web root) has `Deny from all` or `Require all denied`; or its top-level
+  code starts with a direct-access guard (`defined('X') or die`, `if (!defined('X')) exit`, a
+  `__FILE__` against `PHP_SELF` check); or it is a dispatch target of a front controller (D16); or
+  another file includes it and its own top-level code reads no request input (a partial); or
+  everything its top-level code reaches neither reads request input nor produces output (a library
+  or config file). The `.htaccess` rule only holds on Apache; this is stated in the docs.
+- D23. Methods per endpoint: a negative check that ends the request (`!== 'POST'`,
+  `!in_array(...)`) limits the endpoint to the methods named; a `switch` on `REQUEST_METHOD` gives
+  exactly its `case` methods; positive `if` checks give their methods plus GET, because the page
+  still answers a plain GET. With no check: GET, plus POST when `$_POST`, `$_FILES`, `$_REQUEST` or
+  `php://input` is read. Checks anywhere the endpoint reaches count.
+- D24. "Reaches" in Phase 1: the file's top-level code, the files it includes, and the functions it
+  calls by plain name, followed transitively. Literal includes resolve the way PHP does: against
+  the entry file's folder, then the including file's folder; `__DIR__`, `dirname(__FILE__)` and
+  `dirname(__DIR__)` are understood. A call resolves to functions defined in a reached file, or
+  else to the one function of that name in the project. Method calls (`$obj->m()`, `A::m()`) are
+  not followed until Phase 2. An include that does not resolve is a warning.
+- D25. Request inputs: `$_GET` (query), `$_POST` (form), `$_COOKIE` (cookie), `$_FILES` (file),
+  `$_REQUEST` (query for GET, form for methods with a body), `$_SERVER['HTTP_*']` (header, named
+  like `X-Api-Key`), `filter_input(INPUT_GET|INPUT_POST|INPUT_COOKIE, ...)`, and keys of a
+  variable decoded from `php://input` (json). A parameter is optional when any read of it sits in
+  `isset`, `empty`, `array_key_exists`, the left of `??`, or `filter_input`, or when it is reached
+  only through a dispatch branch; otherwise required. Its type is `integer` when a read is cast
+  with `(int)` or `intval`, or filtered with `FILTER_VALIDATE_INT`; otherwise `string`. Reads
+  inside a `REQUEST_METHOD` branch belong to that method only. Body locations (form, file, json)
+  appear only on POST, PUT and PATCH, unless a read sits inside a branch for that method. A read
+  with a non-literal key is a note on stderr.
+- D26. The php-plain pack parses `.php`, `.inc` and `.phtml` files, so includes of the latter two
+  are followed; only `.php` files can be endpoints.
+
+Decisions made while building Phase 1 (2026-12-22), taken by the agent, open to the user:
+
+- D27. `redocly lint` uses the `recommended` rule set with five rules off: `no-empty-servers`,
+  `security-defined`, `operation-summary`, `info-license`, `operation-4xx-response`. Each asks for
+  something Orange does not know and does not invent (PLAN 6.1, D21). Everything else in the set is
+  an error. `security-defined` returns in Phase 2.
+- D28. `ci/ci.sh all` includes the `openapi` stage, so a machine running CI needs Node 22.13 or
+  later and npm. The stage installs only the locked package and runs no install scripts.
+- D29. Operation ids are the method and the URL path in lower case with every run of other
+  characters turned into one `_` (`get_api_orders_php`). Two paths that clean to the same id get
+  `_2`, `_3` in path order.
+
+Decisions from the audit on production projects (2026-12-22):
+
+- D30. The user's production projects in `projects/` are used to audit Orange and never enter git;
+  `/projects/` is in `.gitignore` (answered 2026-12-22).
+- D31. Tracked files (this plan, docs, tests, fixtures, commit messages) refer to those projects
+  only as project A, project B and so on, with counts. No paths, file names, code, project names
+  or values from them. Scan output stays in the git-ignored `orange-out/audit/`. Taken by the
+  agent to follow D30.
+- D32. A file that a `.htaccess` denies or a direct-access guard blocks is settled without
+  following its includes and calls, because no request can reach it. Taken by the agent.
+- D33. Denied files give one note per denied folder with a count, not one per file. Taken by the
+  agent.
+- D34. `orange scan --explain` prints, for every parsed file, whether it is an endpoint (with its
+  methods) and why not. Taken by the agent.
+- D35. Reading a request array as a whole or with a non-literal key counts as reading request
+  input for D22 (partial, library) and D23 (POST), and gives a body with no named fields. It names
+  no parameter. Taken by the agent; it makes D22 and D23 say what they meant.
+- D36. The phase order stays as planned: Phase 2 (code graph, guards and roles on php-plain) comes
+  next, and a CodeIgniter 3 pack keeps its place in v1.1, even though both production projects
+  are CodeIgniter 3 and php-plain sees under 1% of their endpoints (8.4). Until that pack exists,
+  audits on those projects measure only their standalone PHP files (answered 2026-12-22).
+
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.
 
@@ -1051,9 +1325,8 @@ All answered on 2026-12-22:
 ### 15.2 Asked when each phase starts
 
 - Phase 0: answered, D8 to D10.
-- Phase 1: front-controller dispatch in plain PHP (in scope or flagged only); the second OpenAPI
-  validator (a small Node package download); whether `vendor` and `node_modules` are skipped by
-  default; where the web root is when it is not the scan root.
+- Phase 1: answered, D16 to D19.
+- Before Phase 2: whether a CodeIgniter 3 pack comes first - answered, D36 (keep the order).
 - Phase 3: Docker base images for runnable fixtures (sizes listed then).
 - Phase 5: default model per provider; whether Bedrock must also serve non-Claude models (that
   needs the AWS SDK and the Converse API instead of the `anthropic` crate); the price table.

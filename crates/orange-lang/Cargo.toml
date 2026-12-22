@@ -17,8 +17,8 @@ publish.workspace = true
 default = ["php"]
 php = ["dep:tree-sitter-php"]
 
-# orange-core joins in Phase 1, when the packs start producing the IR.
 [dependencies]
+orange-core.workspace = true
 thiserror.workspace = true
 tree-sitter.workspace = true
 tree-sitter-php = { workspace = true, optional = true }

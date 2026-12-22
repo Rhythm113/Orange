@@ -16,8 +16,9 @@ pub mod openapi;
 pub mod plan;
 
 /// Version of the `orange-plan.yaml` schema this build writes (PLAN 6.2).
-/// Part 2 refuses a major version it does not know.
-pub const SCHEMA_VERSION: &str = "1.0";
+/// Part 2 refuses a major version it does not know. 1.1 added
+/// `parameters[].values` and `run.web_root` (D20).
+pub const SCHEMA_VERSION: &str = "1.1";
 
 /// Name written into `generator.name`.
 pub const GENERATOR_NAME: &str = "orange";

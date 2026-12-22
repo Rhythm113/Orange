@@ -5,6 +5,10 @@
 
 /target
 /orange-out
+
+# The user's production projects used to audit Orange. They never enter the
+# repository, and nothing about them goes into tracked files (PLAN 8.4).
+/projects/
 /out
 .orange-cache/
 

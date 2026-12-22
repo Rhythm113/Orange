@@ -42,6 +42,15 @@ enum Command {
         /// Use the graph only; never call an LLM
         #[arg(long)]
         no_llm: bool,
+        /// Folder inside DIR that URLs start from (default: found automatically)
+        #[arg(long, value_name = "DIR")]
+        web_root: Option<String>,
+        /// Also read vendor/ and node_modules/
+        #[arg(long)]
+        include_vendor: bool,
+        /// Print, for every source file, whether it is an endpoint and why not
+        #[arg(long)]
+        explain: bool,
     },
     /// Print the JSON Schema of orange-plan.yaml
     Schema {
@@ -63,14 +72,28 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
-        Command::Scan { dir, out, no_llm } => {
+        Command::Scan {
+            dir,
+            out,
+            no_llm,
+            web_root,
+            include_vendor,
+            explain,
+        } => {
             if !no_llm && !orange_llm::is_built() {
                 eprintln!(
                     "note: the LLM layer (prompts {}) is not built yet; running as --no-llm",
                     orange_llm::PROMPT_VERSION
                 );
             }
-            match scan::run(&dir, &out) {
+            let options = scan::Options {
+                root: dir,
+                out: out.clone(),
+                web_root,
+                include_vendor,
+                explain,
+            };
+            match scan::run(&options) {
                 Ok(summary) => {
                     eprintln!(
                         "scanned {} file(s), {} warning(s), {} endpoint(s); wrote {}",

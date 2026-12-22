@@ -96,8 +96,9 @@ fn plan_schema_valid_empty() {
     assert!(errors.is_empty(), "schema errors: {errors:#?}");
 
     assert_eq!(
-        plan["schema_version"], "1.0",
-        "the version must stay a string, not the number 1.0"
+        plan["schema_version"],
+        serde_json::Value::String(orange_core::SCHEMA_VERSION.to_string()),
+        "the version must stay a string, not a number like 1.1"
     );
     assert_eq!(plan["generator"]["name"], "orange");
     assert_eq!(plan["generator"]["prompt_version"], serde_json::Value::Null);

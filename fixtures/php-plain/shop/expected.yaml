@@ -1,0 +1,119 @@
+# Orange fixture php-plain/shop - ground truth for Phase 1 (PLAN 8.1)
+# Author: Rhythm113
+#
+# The endpoints, methods and parameters a careful reader finds in this
+# code. "required" and "type" follow the rules of D25, "values" D16,
+# methods D23, and the endpoint rules D22. Vulnerabilities and safe
+# look-alikes are added in Phase 3.
+#
+# Written by hand before the Phase 1 analysis existed. When the analysis
+# and this file disagree, the analysis is checked against the code first;
+# this file changes only when it is the one that is wrong, and the change
+# is listed in the phase results.
+
+web_root: public
+files_scanned: 21
+warnings: 0
+
+endpoints:
+  - method: GET
+    path: /index.php
+    params:
+      - {name: page, in: query, type: string, required: false, values: [home, invoice, search]}
+      - {name: lang, in: cookie, type: string, required: false}
+      - {name: id, in: query, type: integer, required: false}
+      - {name: q, in: query, type: string, required: false}
+
+  - method: GET
+    path: /partials/nav.php
+    params:
+      - {name: page, in: query, type: string, required: false}
+
+  - method: GET
+    path: /login.php
+    params:
+      - {name: next, in: query, type: string, required: false}
+      - {name: lang, in: cookie, type: string, required: false}
+      - {name: page, in: query, type: string, required: false}
+
+  - method: POST
+    path: /login.php
+    body: application/x-www-form-urlencoded
+    params:
+      - {name: next, in: query, type: string, required: false}
+      - {name: user, in: form, type: string, required: true}
+      - {name: password, in: form, type: string, required: true}
+      - {name: lang, in: cookie, type: string, required: false}
+      - {name: page, in: query, type: string, required: false}
+
+  - method: POST
+    path: /profile.php
+    body: multipart/form-data
+    params:
+      - {name: display_name, in: form, type: string, required: true}
+      - {name: theme, in: cookie, type: string, required: false}
+      - {name: avatar, in: file, type: string, required: false}
+
+  - method: GET
+    path: /download.php
+    params:
+      - {name: X-Api-Key, in: header, type: string, required: false}
+      - {name: name, in: query, type: string, required: false}
+
+  - method: GET
+    path: /api/orders.php
+    params:
+      - {name: status, in: query, type: string, required: false}
+
+  - method: POST
+    path: /api/orders.php
+    body: application/json
+    params:
+      - {name: product_id, in: json, type: integer, required: true}
+      - {name: qty, in: json, type: integer, required: true}
+      - {name: note, in: json, type: string, required: false}
+
+  - method: DELETE
+    path: /api/orders.php
+    params:
+      - {name: id, in: query, type: integer, required: true}
+
+  - method: GET
+    path: /api/ping.php
+    params:
+      - {name: echo, in: query, type: string, required: false}
+
+  - method: POST
+    path: /api/ping.php
+    body: application/x-www-form-urlencoded
+    params:
+      - {name: echo, in: form, type: string, required: false}
+
+  - method: GET
+    path: /admin/users.php
+    params:
+      - {name: p, in: query, type: integer, required: false}
+
+  - method: POST
+    path: /admin/users.php
+    body: application/x-www-form-urlencoded
+    params:
+      - {name: user_id, in: form, type: integer, required: true}
+      - {name: role, in: form, type: string, required: true}
+      - {name: p, in: query, type: integer, required: false}
+
+# PHP files under the web root that are not endpoints, and why (D22, D16).
+not_endpoints:
+  - {file: public/pages/home.php, reason: dispatch_target}
+  - {file: public/pages/invoice.php, reason: dispatch_target}
+  - {file: public/pages/search.php, reason: dispatch_target}
+  - {file: public/partials/header.php, reason: partial}
+  - {file: public/partials/footer.php, reason: partial}
+  - {file: public/includes/legacy.php, reason: direct_access_guard}
+  - {file: public/settings.php, reason: library}
+  - {file: public/admin/backup/restore.php, reason: htaccess_denied}
+
+# Files that must not be read at all (D18).
+skipped:
+  - public/vendor/acme/widget/src/Widget.php
+  - public/node_modules/demo/demo.php

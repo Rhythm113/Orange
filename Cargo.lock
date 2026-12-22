@@ -561,6 +561,7 @@ dependencies = [
  "orange-graph",
  "orange-lang",
  "orange-llm",
+ "serde",
  "serde-saphyr",
  "serde_json",
  "thiserror",
@@ -590,6 +591,7 @@ dependencies = [
 name = "orange-lang"
 version = "0.1.0"
 dependencies = [
+ "orange-core",
  "thiserror",
  "tree-sitter",
  "tree-sitter-php",

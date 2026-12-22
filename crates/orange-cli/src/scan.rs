@@ -2,7 +2,7 @@
  * Orange - static analyser (Part 1): source code to a YAML test plan
  * Author: Rhythm113
  *
- * `orange scan`: walk the project, parse what the language packs read,
+ * `orange scan`: walk the project, hand each language pack its files,
  * run the graph stage and write the two output files (PLAN 2, 4.5).
  *
  * The scanned project is untrusted input and is only read. The walk is
@@ -10,6 +10,10 @@
  * runs on the same input give the same bytes. A file that cannot be read
  * or parsed fully is a warning and the scan goes on; a limit that is hit
  * is an error, never a silent cut.
+ *
+ * Folders skipped: names starting with a dot, the output folder, and
+ * vendor/ and node_modules/ unless --include-vendor (D18). The web root
+ * comes from --web-root or is found as D19 says.
  */
 
 use std::collections::BTreeSet;
@@ -18,14 +22,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use orange_core::emit::{self, EmitError};
-use orange_core::ir::SourceFile;
+use orange_core::ir::{Diagnostic, Route, Severity, SourceFile};
 use orange_core::openapi::{OpenApi, OpenApiError};
 use orange_core::plan::{Generator, Plan, Run, RunMode};
-use orange_lang::{LangError, LanguagePack};
+use orange_lang::{MAX_SOURCE_BYTES, Project, ProjectFile};
 
 /// More files than this in one scan is refused. The largest repositories
 /// Orange is meant for are far below it.
 const MAX_FILES: usize = 200_000;
+
+/// Folders of third-party code, skipped by default (D18).
+const VENDOR_DIRS: [&str; 2] = ["vendor", "node_modules"];
+
+/// Folders tried as the web root when the scan root has no PHP file of
+/// its own (D19).
+const WEB_ROOT_CANDIDATES: [&str; 4] = ["public", "public_html", "htdocs", "www"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScanError {
@@ -35,6 +46,8 @@ pub enum ScanError {
     Io { path: PathBuf, source: io::Error },
     #[error("the project has more than {MAX_FILES} files; scan a sub-folder")]
     TooManyFiles,
+    #[error("--web-root {0}: give a folder inside the scan root, as a relative path")]
+    BadWebRoot(String),
     #[error(transparent)]
     OpenApi(#[from] OpenApiError),
     #[error(transparent)]
@@ -46,9 +59,22 @@ impl ScanError {
     pub fn is_usage(&self) -> bool {
         matches!(
             self,
-            ScanError::NotAFolder(_) | ScanError::Io { .. } | ScanError::TooManyFiles
+            ScanError::NotAFolder(_)
+                | ScanError::Io { .. }
+                | ScanError::TooManyFiles
+                | ScanError::BadWebRoot(_)
         )
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub root: PathBuf,
+    pub out: PathBuf,
+    pub web_root: Option<String>,
+    pub include_vendor: bool,
+    /// Print one verdict line per parsed file on stderr.
+    pub explain: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,59 +84,93 @@ pub struct Summary {
     pub endpoints: usize,
 }
 
-pub fn run(root: &Path, out: &Path) -> Result<Summary, ScanError> {
+pub fn run(options: &Options) -> Result<Summary, ScanError> {
+    let root = options.root.as_path();
     if !root.is_dir() {
         return Err(ScanError::NotAFolder(root.to_path_buf()));
     }
-    let packs = orange_lang::all_packs();
-    let skip = fs::canonicalize(out).ok();
-    let paths = walk(root, skip.as_deref())?;
+    let explicit_web_root = options
+        .web_root
+        .as_deref()
+        .map(|w| check_web_root(root, w))
+        .transpose()?;
 
-    let mut files = Vec::new();
+    let skip = fs::canonicalize(&options.out).ok();
+    let paths = walk(root, skip.as_deref(), options.include_vendor)?;
+    let all_paths: BTreeSet<String> = paths.iter().cloned().collect();
+
     let mut warnings: u32 = 0;
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut routes: Vec<Route> = Vec::new();
     let mut packs_used = BTreeSet::new();
+    let mut web_root_used: Option<String> = None;
 
-    for relative in paths {
-        let Some(pack) = pack_for(&packs, &relative) else {
+    for pack in orange_lang::all_packs() {
+        let own: Vec<&String> = paths
+            .iter()
+            .filter(|p| has_extension(p, pack.extensions()))
+            .collect();
+        if own.is_empty() {
             continue;
+        }
+        let web_root = if pack.uses_web_root() {
+            let chosen = match &explicit_web_root {
+                Some(w) => w.clone(),
+                None => detect_web_root(&own),
+            };
+            if explicit_web_root.is_none() && !chosen.is_empty() {
+                eprintln!(
+                    "note: using {chosen}/ as the web root (no PHP file in the scan root; pass --web-root to choose)"
+                );
+            }
+            web_root_used = Some(if chosen.is_empty() {
+                ".".to_string()
+            } else {
+                chosen.clone()
+            });
+            chosen
+        } else {
+            String::new()
         };
-        let full = root.join(&relative);
-        let source = match fs::read(&full) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                eprintln!("warning: {relative}: cannot read: {error}");
-                warnings += 1;
-                continue;
-            }
+
+        let sources = read_files(root, own.iter().map(|p| p.as_str()), &mut diagnostics);
+        let aux_paths = paths.iter().filter(|p| {
+            let name = p.rsplit('/').next().unwrap_or(p);
+            pack.aux_file_names().contains(&name)
+        });
+        let aux = read_files(root, aux_paths.map(|p| p.as_str()), &mut diagnostics);
+
+        let project = Project {
+            files: &sources,
+            aux: &aux,
+            all_paths: &all_paths,
+            web_root: &web_root,
         };
-        match pack.parse(&source) {
-            Ok(parsed) => {
-                if let Some(line) = parsed.error_line {
-                    eprintln!(
-                        "warning: {relative}:{line}: syntax error, the file was read in part"
-                    );
-                    warnings += 1;
-                }
-                packs_used.insert(pack.name().to_string());
-                files.push(SourceFile {
-                    path: relative,
-                    pack: pack.name().to_string(),
-                    error_line: parsed.error_line,
-                });
+        let output = pack.analyse(&project);
+        if !output.files.is_empty() {
+            packs_used.insert(pack.name().to_string());
+        }
+        if options.explain {
+            for (path, verdict) in &output.explain {
+                eprintln!("explain: {path}: {verdict}");
             }
-            Err(error @ (LangError::TooLarge(_) | LangError::ParseAborted)) => {
-                eprintln!("warning: {relative}: skipped: {error}");
-                warnings += 1;
-            }
-            Err(error @ LangError::Grammar(_)) => {
-                /* A build problem, not a property of the scanned file. */
-                eprintln!("warning: {relative}: skipped: {error}");
-                warnings += 1;
-            }
+        }
+        files.extend(output.files);
+        routes.extend(output.routes);
+        diagnostics.extend(output.diagnostics);
+    }
+
+    diagnostics.sort();
+    diagnostics.dedup();
+    for diagnostic in &diagnostics {
+        eprintln!("{diagnostic}");
+        if diagnostic.severity == Severity::Warning {
+            warnings += 1;
         }
     }
 
-    let analysis = orange_graph::analyse(&files);
+    let analysis = orange_graph::analyse(&files, &routes);
     let mut plan = Plan {
         schema_version: orange_core::SCHEMA_VERSION.to_string(),
         generator: Generator {
@@ -123,6 +183,7 @@ pub fn run(root: &Path, out: &Path) -> Result<Summary, ScanError> {
             root: ".".to_string(),
             commit: crate::githead::short_head(root),
             packs: packs_used.into_iter().collect(),
+            web_root: web_root_used,
             files_scanned: u32::try_from(files.len()).unwrap_or(u32::MAX),
             warnings,
             llm: None,
@@ -133,7 +194,7 @@ pub fn run(root: &Path, out: &Path) -> Result<Summary, ScanError> {
     plan.normalize();
 
     let api = OpenApi::from_plan("Orange scan", &plan, None)?;
-    emit::write_outputs(out, &plan, &api)?;
+    emit::write_outputs(&options.out, &plan, &api)?;
 
     Ok(Summary {
         files_scanned: plan.run.files_scanned,
@@ -142,25 +203,101 @@ pub fn run(root: &Path, out: &Path) -> Result<Summary, ScanError> {
     })
 }
 
-fn pack_for<'a>(
-    packs: &'a [Box<dyn LanguagePack>],
-    relative: &str,
-) -> Option<&'a dyn LanguagePack> {
-    let extension = Path::new(relative)
-        .extension()?
-        .to_str()?
-        .to_ascii_lowercase();
-    packs
+fn has_extension(path: &str, extensions: &[&str]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+    })
+}
+
+/// Reads the files; one that cannot be read or is over the size limit is
+/// a warning and is left out.
+fn read_files<'a>(
+    root: &Path,
+    paths: impl Iterator<Item = &'a str>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ProjectFile> {
+    let mut out = Vec::new();
+    for path in paths {
+        let full = root.join(path);
+        match fs::metadata(&full) {
+            Ok(meta) if meta.len() > MAX_SOURCE_BYTES as u64 => {
+                diagnostics.push(Diagnostic::warning(
+                    path,
+                    format!(
+                        "skipped: the file is {} bytes, over the limit of {MAX_SOURCE_BYTES}",
+                        meta.len()
+                    ),
+                ));
+                continue;
+            }
+            _ => {}
+        }
+        match fs::read(&full) {
+            Ok(source) => out.push(ProjectFile {
+                path: path.to_string(),
+                source,
+            }),
+            Err(error) => {
+                diagnostics.push(Diagnostic::warning(path, format!("cannot read: {error}")))
+            }
+        }
+    }
+    out
+}
+
+/// `--web-root` as a project path: relative, inside the root, a folder.
+/// `.` and an empty value mean the scan root.
+fn check_web_root(root: &Path, given: &str) -> Result<String, ScanError> {
+    let bad = || ScanError::BadWebRoot(given.to_string());
+    let normal = given.replace('\\', "/");
+    let normal = normal.trim_matches('/');
+    if given.starts_with('/') || given.starts_with('\\') || normal.contains(':') {
+        return Err(bad());
+    }
+    let parts: Vec<&str> = normal
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    if parts.contains(&"..") {
+        return Err(bad());
+    }
+    let relative = parts.join("/");
+    if !root.join(&relative).is_dir() {
+        return Err(bad());
+    }
+    Ok(relative)
+}
+
+/// D19: the scan root, unless it has no PHP file of its own and exactly
+/// one of the usual web root folders has some.
+fn detect_web_root(php_files: &[&String]) -> String {
+    if php_files.iter().any(|p| !p.contains('/') && is_php(p)) {
+        return String::new();
+    }
+    let found: Vec<&str> = WEB_ROOT_CANDIDATES
         .iter()
-        .find(|pack| pack.extensions().contains(&extension.as_str()))
-        .map(|pack| pack.as_ref())
+        .copied()
+        .filter(|dir| {
+            php_files
+                .iter()
+                .any(|p| p.starts_with(&format!("{dir}/")) && is_php(p))
+        })
+        .collect();
+    match found.as_slice() {
+        [only] => only.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn is_php(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("php"))
 }
 
 /// Every file under `root`, as paths relative to it with forward slashes,
-/// in sorted order. Folders whose name starts with a dot are skipped (.git,
-/// editor folders), and so is the output folder when it lies inside the
-/// project. Links are not followed.
-fn walk(root: &Path, skip: Option<&Path>) -> Result<Vec<String>, ScanError> {
+/// in sorted order. Links are not followed.
+fn walk(root: &Path, skip: Option<&Path>, include_vendor: bool) -> Result<Vec<String>, ScanError> {
     let mut found = Vec::new();
     let mut pending = vec![(root.to_path_buf(), String::new())];
 
@@ -193,7 +330,8 @@ fn walk(root: &Path, skip: Option<&Path>) -> Result<Vec<String>, ScanError> {
             if kind.is_dir() {
                 let is_output = skip
                     .is_some_and(|skip| fs::canonicalize(entry.path()).is_ok_and(|p| p == skip));
-                if !name.starts_with('.') && !is_output {
+                let is_vendor = !include_vendor && VENDOR_DIRS.contains(&name.as_str());
+                if !name.starts_with('.') && !is_output && !is_vendor {
                     pending.push((entry.path(), relative));
                 }
             } else if kind.is_file() {
