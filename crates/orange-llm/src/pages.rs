@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 
 use orange_core::ir::{CodeModel, FunctionInfo};
-use orange_core::plan::{AuthRequired, Endpoint, Plan};
+use orange_core::plan::{AuthRequired, Endpoint, HttpMethod, Plan};
 
 use crate::answers::page_schema;
 use crate::prompts::Prompt;
@@ -34,6 +34,9 @@ const MAX_LINE: usize = 500;
 /// Room kept for the facts, the answer format and the names left out.
 const RESERVE: u64 = 500;
 
+/// Functions that run before another one, by file and line of both.
+pub type Before = HashMap<(String, u32), Vec<(String, u32)>>;
+
 const TOP_LEVEL: &str = "<file>";
 
 /// A question about one page function.
@@ -44,8 +47,12 @@ pub struct PageQuestion {
     /// The addresses that run this function, for example `GET /a.php`.
     pub pages: Vec<String>,
     pub request: Request,
+    /// What is known about the page, and its code.
+    pub facts: String,
     /// Functions named in the question but not shown.
     pub left_out: Vec<String>,
+    /// The higher, the earlier it is asked.
+    pub risk: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,10 +62,26 @@ pub struct PageQuestions {
     pub too_long: Vec<String>,
 }
 
-/// Builds the questions. `read` gives the text of a project file.
+/// What a page can do wrong, seen from outside: the engine found something,
+/// everybody can open it, it takes values or changes something.
+fn risk(endpoints: &[&Endpoint]) -> usize {
+    let of = |e: &&Endpoint| {
+        let open = e.auth.required != AuthRequired::Known(true);
+        let changes = !matches!(e.method, HttpMethod::Get | HttpMethod::Head);
+        e.candidates.len().min(5) * 20
+            + e.parameters.len().min(8) * 2
+            + usize::from(open && !e.parameters.is_empty()) * 10
+            + usize::from(changes) * 8
+    };
+    endpoints.iter().map(of).max().unwrap_or(0)
+}
+
+/// Builds the questions. `read` gives the text of a project file; `before`
+/// the places of functions that run before the one at a file and line.
 pub fn page_questions(
     plan: &Plan,
     model: &CodeModel,
+    before: &Before,
     read: &dyn Fn(&str) -> Option<String>,
     prompt: &Prompt,
     settings: &Settings,
@@ -91,6 +114,13 @@ pub fn page_questions(
             .iter()
             .flat_map(|e| &e.auth.guards)
             .map(|g| (g.at.file(), g.at.line()))
+            .chain(
+                endpoints
+                    .iter()
+                    .filter_map(|e| before.get(&(e.handler.file.clone(), e.handler.line)))
+                    .flatten()
+                    .map(|(file, line)| (file.as_str(), *line)),
+            )
             .collect();
         let Some((shown, left_out)) = code.around(own, &guards, room) else {
             out.too_long.push(name);
@@ -113,13 +143,16 @@ pub fn page_questions(
                 settings.max_answer_tokens,
                 redactor,
             ),
+            facts: question,
             left_out,
+            risk: risk(&endpoints),
         });
     }
     out
 }
 
-fn address(endpoint: &Endpoint) -> String {
+/// `GET /path`, as in the questions.
+pub fn address(endpoint: &Endpoint) -> String {
     one_line(&format!("{} {}", endpoint.method.as_str(), endpoint.path))
 }
 

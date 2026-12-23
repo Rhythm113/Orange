@@ -36,6 +36,21 @@ final class OrderController
         return $this->json($response, $this->orders->one((int) $args['id']));
     }
 
+    public function invoice(Request $request, Response $response, array $args): Response
+    {
+        $order = $this->orders->one((int) $args['id']);
+        if ($order === null || (int) $order['account'] !== (int) $_SESSION['account']) {
+            return $response->withStatus(404);
+        }
+        return $this->json($response, $order);
+    }
+
+    public function cancel(Request $request, Response $response, array $args): Response
+    {
+        $this->orders->cancel((int) $args['id'], (int) $_SESSION['account']);
+        return $response->withStatus(204);
+    }
+
     public function photo(Request $request, Response $response, array $args): Response
     {
         $photo = $request->getUploadedFiles()['photo'] ?? null;

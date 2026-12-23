@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use tree_sitter::Node;
 
 use super::{Alias, Lower, Scope, case_statements, input_for, line_of, unwrap_parens};
+use crate::php::outline::{flat, last_part};
 use crate::taint::ir::{Callee, Case, Container, Expr, Sanitizer, Stmt};
 
 /// Per-body state of the lowering.
@@ -33,6 +34,45 @@ impl<'a> Lower<'a> {
         let mut out = Vec::new();
         self.lower_stmt(node, &mut cx, &mut out);
         out
+    }
+
+    /// The statements of a function. PHP makes a number of what is given
+    /// for a parameter with a number type, or stops.
+    pub(super) fn function_with_types(&self, node: Node<'_>) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        if let Some(list) = node.child_by_field_name("parameters") {
+            let mut cursor = list.walk();
+            let params: Vec<Node<'_>> = list.named_children(&mut cursor).collect();
+            for p in params {
+                let number = p.child_by_field_name("type").is_some_and(|t| {
+                    matches!(
+                        self.text(t).trim_start_matches('?'),
+                        "int" | "float" | "bool"
+                    )
+                });
+                if let Some(name) = p.child_by_field_name("name").filter(|_| number) {
+                    let target = self.text(name).trim_start_matches('$').to_string();
+                    out.push(Stmt::AssignNumber(target));
+                }
+            }
+        }
+        out.extend(self.function_body(node));
+        out
+    }
+
+    /// The statements of a function of any kind; an arrow function returns
+    /// its expression.
+    pub(super) fn function_body(&self, node: Node<'_>) -> Vec<Stmt> {
+        let Some(body) = node.child_by_field_name("body") else {
+            return Vec::new();
+        };
+        if node.kind() == "arrow_function" {
+            return vec![Stmt::Return {
+                value: Some(self.lower_expr(body, &mut IrCtx::default())),
+                line: line_of(body),
+            }];
+        }
+        self.lower_body(body)
     }
 
     fn lower_stmt(&self, node: Node<'_>, cx: &mut IrCtx, out: &mut Vec<Stmt>) {
@@ -254,16 +294,30 @@ impl<'a> Lower<'a> {
                 }
                 let value = self.lower_expr(right, cx);
                 match self.assign_target(left) {
-                    Some((target, whole)) if whole => out.push(Stmt::Assign {
+                    Some((target, path)) if path.is_empty() => out.push(Stmt::Assign {
                         target,
                         value,
                         line,
                     }),
-                    Some((target, _)) => out.push(Stmt::AssignAdd {
+                    Some((target, path)) => out.push(Stmt::AssignAdd {
                         target,
+                        path,
+                        replace: true,
                         value,
                         line,
                     }),
+                    None if left.kind() == "list_literal" => {
+                        for target in self.bound_vars(left) {
+                            out.push(Stmt::Assign {
+                                target,
+                                value: Expr::Index {
+                                    base: Box::new(value.clone()),
+                                    key: None,
+                                },
+                                line,
+                            });
+                        }
+                    }
                     None => out.push(Stmt::Eval { expr: value, line }),
                 }
             }
@@ -279,19 +333,28 @@ impl<'a> Lower<'a> {
                     return;
                 };
                 let value = self.lower_expr(right, cx);
-                let Some((target, _)) = self.assign_target(left) else {
+                let Some((target, path)) = self.assign_target(left) else {
                     out.push(Stmt::Eval { expr: value, line });
                     return;
                 };
                 match op {
                     ".=" | "??=" => out.push(Stmt::AssignAdd {
                         target,
+                        path,
+                        replace: false,
                         value,
                         line,
                     }),
                     _ => out.push(Stmt::Eval { expr: value, line }),
                 }
             }
+            /* What comes after it in this function is not reached. */
+            "throw_expression" => out.push(Stmt::Return {
+                value: expr
+                    .named_child(0)
+                    .map(|e| Expr::Test(vec![self.lower_expr(e, cx)])),
+                line,
+            }),
             "print_intrinsic" => out.push(Stmt::Echo {
                 parts: expr
                     .named_child(0)
@@ -326,19 +389,29 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The variable an assignment writes, and whether it replaces it.
-    fn assign_target(&self, left: Node<'_>) -> Option<(String, bool)> {
+    /// The variable an assignment writes, and the keys of the part of it
+    /// that is written: `k` for `$x['k']`, none for `$x`.
+    fn assign_target(&self, left: Node<'_>) -> Option<(String, Vec<String>)> {
         let left = unwrap_parens(left);
         match left.kind() {
-            "variable_name" if self.superglobal(left).is_none() => {
-                Some((self.text(left).trim_start_matches('$').to_string(), true))
-            }
+            "variable_name" if self.superglobal(left).is_none() => Some((
+                self.text(left).trim_start_matches('$').to_string(),
+                Vec::new(),
+            )),
             "subscript_expression"
             | "member_access_expression"
             | "nullsafe_member_access_expression" => {
                 let base = left.named_child(0)?;
-                let (name, _) = self.assign_target(base)?;
-                Some((name, false))
+                let (name, mut path) = self.assign_target(base)?;
+                let key = left.named_child(1).and_then(|k| {
+                    if left.kind() == "subscript_expression" {
+                        self.string_literal(k)
+                    } else {
+                        (k.kind() == "name").then(|| self.text(k).to_string())
+                    }
+                });
+                path.push(key.unwrap_or_else(|| "*".to_string()));
+                Some((name, path))
             }
             _ => None,
         }
@@ -360,8 +433,9 @@ impl<'a> Lower<'a> {
             .unwrap_or(Expr::Clean);
         let methods = condition.and_then(|c| self.condition_methods(c, &cx.scope).1);
         let body = node.child_by_field_name("body");
+        /* The engine checks that the branch ends or sets the value anew. */
         let validates = match (condition, body) {
-            (Some(c), Some(b)) if self.ends_request(b) => self.validated_vars(c),
+            (Some(c), Some(_)) => self.validated_vars(c),
             _ => Vec::new(),
         };
         let mut then = Vec::new();
@@ -579,8 +653,6 @@ impl<'a> Lower<'a> {
             | "name"
             | "qualified_name"
             | "class_constant_access_expression"
-            | "anonymous_function"
-            | "arrow_function"
             | "include_expression"
             | "include_once_expression"
             | "require_expression"
@@ -594,7 +666,7 @@ impl<'a> Lower<'a> {
                         line,
                     },
                     "_SESSION" => Expr::Session,
-                    "_SERVER" | "GLOBALS" | "this" | "_ENV" => Expr::Clean,
+                    "_SERVER" | "GLOBALS" | "_ENV" => Expr::Clean,
                     other => Expr::Var(other.to_string()),
                 }
             }
@@ -628,10 +700,16 @@ impl<'a> Lower<'a> {
                     .into_iter()
                     .map(|a| self.lower_expr(a, cx))
                     .collect();
+                let on = node
+                    .child_by_field_name("object")
+                    .map(|o| flat(self.text(o)))
+                    .unwrap_or_default();
                 Expr::Call {
                     callee: Callee::Method {
                         name,
                         receiver: Box::new(receiver),
+                        on,
+                        written: self.written_name(node),
                     },
                     args,
                     line,
@@ -647,10 +725,22 @@ impl<'a> Lower<'a> {
                     .into_iter()
                     .map(|a| self.lower_expr(a, cx))
                     .collect();
+                let on = node
+                    .child_by_field_name("scope")
+                    .map(|s| last_part(self.text(s)))
+                    .unwrap_or_default();
+                /* `parent::f()` is a call on the same object. */
+                let same = matches!(on.as_str(), "parent" | "self" | "static");
                 Expr::Call {
                     callee: Callee::Method {
                         name,
-                        receiver: Box::new(Expr::Clean),
+                        receiver: Box::new(if same {
+                            Expr::Var("this".to_string())
+                        } else {
+                            Expr::Clean
+                        }),
+                        on,
+                        written: self.written_name(node),
                     },
                     args,
                     line,
@@ -681,10 +771,55 @@ impl<'a> Lower<'a> {
                         Expr::Concat(parts)
                     }
                     "??" | "|>" => Expr::Union(vec![left, right]),
-                    _ => Expr::Clean,
+                    "==" | "===" | "!=" | "!==" | "<>" => Expr::Test(vec![left, right]),
+                    _ => Expr::Test(vec![Expr::Union(vec![left, right])]),
                 }
             }
-            "unary_op_expression" => Expr::Clean,
+            "unary_op_expression" => Expr::Test(
+                node.child_by_field_name("argument")
+                    .map(|a| self.lower_expr(a, cx))
+                    .into_iter()
+                    .collect(),
+            ),
+            "anonymous_function" | "arrow_function" => {
+                /* Its parameters hide variables of the same name. */
+                let mut body: Vec<Stmt> = self
+                    .param_names(node)
+                    .into_iter()
+                    .map(|target| Stmt::Assign {
+                        target,
+                        value: Expr::Clean,
+                        line,
+                    })
+                    .collect();
+                body.extend(self.function_body(node));
+                Expr::Closure(body)
+            }
+            "array_creation_expression" => {
+                let mut items = Vec::new();
+                let mut cursor = node.walk();
+                let elements: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
+                for element in elements {
+                    if element.kind() != "array_element_initializer" {
+                        continue;
+                    }
+                    let mut cursor = element.walk();
+                    let parts: Vec<Node<'_>> = element
+                        .named_children(&mut cursor)
+                        .filter(|c| c.kind() != "comment")
+                        .collect();
+                    let (key, value) = match parts.as_slice() {
+                        [key, value] => (self.string_literal(*key), *value),
+                        [value] => (None, *value),
+                        _ => continue,
+                    };
+                    items.push((
+                        key.unwrap_or_else(|| "*".to_string()),
+                        self.lower_expr(value, cx),
+                    ));
+                }
+                Expr::Array(items)
+            }
             "cast_expression" => {
                 let numeric = node.child_by_field_name("type").is_some_and(|t| {
                     matches!(
@@ -702,6 +837,15 @@ impl<'a> Lower<'a> {
                 }
             }
             "conditional_expression" => {
+                let condition = node.child_by_field_name("condition");
+                let proven = match (condition, node.child_by_field_name("body")) {
+                    (Some(c), Some(b)) => self.proves(c, b),
+                    _ => false,
+                };
+                let test = condition
+                    .filter(|_| node.child_by_field_name("body").is_some())
+                    .map(|c| Expr::Test(vec![self.lower_expr(c, cx)]))
+                    .unwrap_or(Expr::Clean);
                 let body = node
                     .child_by_field_name("body")
                     .or_else(|| node.child_by_field_name("condition"))
@@ -711,12 +855,34 @@ impl<'a> Lower<'a> {
                     .child_by_field_name("alternative")
                     .map(|a| self.lower_expr(a, cx))
                     .unwrap_or(Expr::Clean);
-                Expr::Union(vec![body, alternative])
+                let body = if proven {
+                    Expr::Cast {
+                        numeric: true,
+                        inner: Box::new(body),
+                    }
+                } else {
+                    body
+                };
+                Expr::Union(vec![test, body, alternative])
             }
-            "assignment_expression" | "reference_assignment_expression" => node
-                .child_by_field_name("right")
-                .map(|r| self.lower_expr(r, cx))
-                .unwrap_or(Expr::Clean),
+            "assignment_expression" | "reference_assignment_expression" => {
+                let value = node
+                    .child_by_field_name("right")
+                    .map(|r| self.lower_expr(r, cx))
+                    .unwrap_or(Expr::Clean);
+                let target = node
+                    .child_by_field_name("left")
+                    .and_then(|l| self.assign_target(l));
+                match target {
+                    Some((target, path)) => Expr::Let {
+                        target,
+                        path,
+                        value: Box::new(value),
+                        line,
+                    },
+                    None => value,
+                }
+            }
             "shell_command_expression" => {
                 let mut parts = Vec::new();
                 let mut cursor = node.walk();
@@ -748,6 +914,29 @@ impl<'a> Lower<'a> {
                         .collect(),
                 )
             }
+        }
+    }
+
+    fn written_name(&self, call: Node<'_>) -> String {
+        call.child_by_field_name("name")
+            .map(|n| self.text(n).to_string())
+            .unwrap_or_default()
+    }
+
+    /// `in_array($x, [literals]) ? $x : ..` and its relatives.
+    fn proves(&self, condition: Node<'_>, value: Node<'_>) -> bool {
+        let condition = unwrap_parens(condition);
+        if condition.kind() != "function_call_expression" {
+            return false;
+        }
+        let args = self.arguments(condition);
+        let same = args
+            .first()
+            .is_some_and(|a| self.text(*a) == self.text(unwrap_parens(value)));
+        same && match self.call_name(condition).as_deref() {
+            Some("is_numeric" | "ctype_digit" | "is_int" | "ctype_alnum") => true,
+            Some("in_array") => args.get(1).is_some_and(|h| self.string_array(*h).is_some()),
+            _ => false,
         }
     }
 
@@ -884,6 +1073,15 @@ impl<'a> Lower<'a> {
                     args: vec![value],
                     line,
                 };
+            }
+            "compact" => {
+                return Expr::Array(
+                    args_nodes
+                        .iter()
+                        .filter_map(|a| self.string_literal(*a))
+                        .map(|name| (name.clone(), Expr::Var(name)))
+                        .collect(),
+                );
             }
             "call_user_func" | "call_user_func_array" => {
                 let target = args_nodes.first().and_then(|a| self.string_literal(*a));

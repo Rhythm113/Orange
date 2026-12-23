@@ -23,6 +23,9 @@ use crate::{ROLE_ANONYMOUS, ROLE_AUTHENTICATED};
 /// BAC-3 needs at least this many sibling endpoints, all guarded (D45).
 const MIN_SIBLINGS: usize = 2;
 
+/// The reason of a finding that compares two addresses of one function.
+pub const OTHER_ADDRESS: &str = "same_function_has_a_check_at_another_address";
+
 /// Path parts that mark an admin area (BAC-4).
 const ADMIN_PARTS: [&str; 3] = ["admin", "superuser", "moderator"];
 const ADMIN_WORDS: [&str; 4] = ["manage", "management", "backend", "backoffice"];
@@ -41,6 +44,7 @@ pub fn candidates(
     bac3(endpoint_id, route, all, &mut out);
     bac4(endpoint_id, route, &mut out);
     bac5(endpoint_id, route, &mut out);
+    bac3_other_address(endpoint_id, route, all, &mut out);
     out
 }
 
@@ -199,6 +203,51 @@ fn bac3(endpoint_id: &str, route: &Route, all: &[Route], out: &mut Vec<Candidate
             route.path,
             siblings.len(),
             if route.group.is_some() { "" } else { "/" }
+        ),
+    });
+}
+
+/// BAC-3 at a second address: the same function is guarded at one address
+/// and open at this one. Only for a page no other rule names.
+fn bac3_other_address(endpoint_id: &str, route: &Route, all: &[Route], out: &mut Vec<Candidate>) {
+    if !out.is_empty() || entry_guards(route).next().is_some() {
+        return;
+    }
+    let guarded = all
+        .iter()
+        .filter(|r| r.handler == route.handler && r.path != route.path)
+        .find_map(|r| {
+            let (_, guard) = entry_guards(r).find(|(_, g)| g.kind != GuardKind::Unknown)?;
+            Some((r, guard))
+        });
+    let Some((other, guard)) = guarded else {
+        return;
+    };
+    out.push(Candidate {
+        id: ids::candidate_id(
+            endpoint_id,
+            IssueClass::BrokenAccessControl,
+            None,
+            Some("BAC-3"),
+            Some(&other.path),
+        ),
+        class: IssueClass::BrokenAccessControl,
+        cwe: "CWE-862".to_string(),
+        status: Status::Candidate,
+        unresolved_reason: None,
+        confidence: Confidence::Medium,
+        confidence_reasons: vec![OTHER_ADDRESS.to_string()],
+        origin: graph("BAC-3"),
+        source: None,
+        sink: None,
+        evidence: vec![evidence(guard, "the check at the other address")],
+        checks: vec![Check::ReplayAsRole {
+            as_role: ROLE_ANONYMOUS.to_string(),
+            expect: AccessExpect::Deny,
+        }],
+        note: format!(
+            "{} runs the same code as {}, which has an access check; {} has none.",
+            route.path, other.path, route.path
         ),
     });
 }
@@ -375,6 +424,54 @@ fn is_admin_like(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use orange_core::evidence::Loc;
+    use orange_core::plan::{Handler, HttpMethod};
+
+    fn at(path: &str, function: &str, guarded: bool) -> Route {
+        Route {
+            method: HttpMethod::Get,
+            path: path.to_string(),
+            pack: "test".to_string(),
+            handler: Handler {
+                file: "a.php".to_string(),
+                line: 3,
+                function: function.to_string(),
+            },
+            params: Vec::new(),
+            body: None,
+            guards: guarded
+                .then(|| RouteGuard {
+                    kind: GuardKind::Role,
+                    roles: vec!["boss".to_string()],
+                    at: Loc::new("g.php", 2).expect("valid"),
+                    via: "test".to_string(),
+                    enforced: true,
+                    scope: GuardScope::Route,
+                })
+                .into_iter()
+                .collect(),
+            sinks: Vec::new(),
+            bypass: None,
+            flows: Vec::new(),
+            group: None,
+        }
+    }
+
+    #[test]
+    fn one_function_guarded_at_one_address_only() {
+        let all = [
+            at("/staff/pay", "S::pay", true),
+            at("/export/pay", "S::pay", false),
+            at("/help", "S::help", false),
+        ];
+        let roles = Roles::build(&all, &orange_core::config::Config::default());
+        let found: Vec<usize> = all
+            .iter()
+            .map(|r| candidates("ep_1", r, &all, &roles).len())
+            .collect();
+        assert_eq!(found, [0, 1, 0]);
+    }
 
     #[test]
     fn admin_like_paths() {

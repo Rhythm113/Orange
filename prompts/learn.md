@@ -79,6 +79,28 @@ For a value that the visitor sent with the request: "query" from the address aft
 body of a form, "path" a part of the address, "cookie", "header", "file" an upload, "any" when it can be
 the query or the form.
 
+## calls
+
+What does each of these calls do? They belong to the framework or to a library, not to the project.
+Answer for the call itself, not for the line around it. Most calls are "none".
+
+- query: its first text is a complete database query that is run
+- pick: adds a condition to a database query, or gets database records by the values it is given
+- save: adds, changes or deletes database records
+- template: shows or fills the template file that it is given the name of
+- print: its text becomes the answer that the browser gets, as it is
+- redirect_and_end: sends the visitor to the address it is given, and nothing after it runs
+- redirect: the same, but the code after it still runs, or it gives back the answer to return
+- end: stops the request with an error page or a status
+- open_file: reads, shows or downloads the file whose name it is given
+- write_file: writes, moves or deletes the file whose name it is given
+- run: runs a command or code that it is given
+- safe_html: gives back text with HTML characters encoded
+- safe_query: gives back text escaped for a database query
+- session: gives back a value of the session or the user who is logged in
+- none: everything else, such as loading a class, checking a form, getting the rows of a query that
+  already ran, building JSON or setting a session value
+
 ## checks
 
 Which functions or classes of this project check a login or a role? Write each one as in the code,

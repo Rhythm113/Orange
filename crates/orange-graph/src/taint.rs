@@ -23,16 +23,16 @@ use crate::roles::Roles;
 use crate::{ROLE_ANONYMOUS, ROLE_AUTHENTICATED};
 
 /// What a sink kind means as a finding.
-struct Class {
-    rule: &'static str,
-    class: IssueClass,
-    cwe: &'static str,
-    family: InjectFamily,
-    expect: InjectExpect,
-    confidence: Confidence,
+pub(crate) struct Class {
+    pub rule: &'static str,
+    pub class: IssueClass,
+    pub cwe: &'static str,
+    pub family: InjectFamily,
+    pub expect: InjectExpect,
+    pub confidence: Confidence,
 }
 
-fn class_of(sink: SinkKind) -> Class {
+pub(crate) fn class_of(sink: SinkKind) -> Class {
     let (rule, class, cwe, family, expect, confidence) = match sink {
         SinkKind::Sql => (
             "SQLI-1",
@@ -141,6 +141,10 @@ fn injection(endpoint_id: &str, route: &Route, flow: &Flow, roles: &Roles) -> Ca
     } else {
         "no_sanitizer_on_path".to_string()
     }];
+    if flow.guided {
+        confidence = lower(confidence);
+        reasons.push("sink_known_from_the_guide".to_string());
+    }
     if flow.param == "*" {
         confidence = lower(confidence);
         reasons.push("parameter_name_unknown".to_string());
@@ -459,6 +463,7 @@ mod tests {
             injectable: true,
             lookup: false,
             owner_filter: false,
+            guided: false,
         }
     }
 

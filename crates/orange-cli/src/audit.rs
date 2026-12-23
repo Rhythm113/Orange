@@ -21,7 +21,8 @@ use orange_core::emit::{self, EmitError};
 use orange_core::openapi::OpenApi;
 use orange_core::plan::{Candidate, Confidence, IssueClass, Origin, Plan, Status};
 
-use crate::modelpages::ModelPages;
+use crate::judging::{self, Reading};
+use crate::modelpages::{ModelPages, PagesError, Wish};
 use crate::scan::{self, Framework, Options, Outcome, ScanError};
 
 pub const REPORT_FILE: &str = "report.html";
@@ -243,7 +244,7 @@ fn model_words(pages: &ModelPages, outcome: &Outcome) -> Vec<String> {
     let mut out = Vec::new();
     if outcome.found_by_model > 0 {
         out.push(format!(
-            "{} pages were found with the help of a model, which also said who may open them. Models make mistakes: please read guide.md and pages.yaml next to this report and correct them. These pages were NOT checked for problems yet; a 0 means not checked.",
+            "{} pages were found with the help of a model, which also said who may open them. Models make mistakes: please read guide.md and pages.yaml next to this report and correct them.",
             outcome.found_by_model
         ));
     }
@@ -262,6 +263,61 @@ fn model_words(pages: &ModelPages, outcome: &Outcome) -> Vec<String> {
     out.extend(pages.notes.iter().cloned());
     out
 }
+
+/// Which model was asked and where it ran, so that a reader can weigh what it
+/// said and knows where the code went.
+fn model_asked(reading: Option<&Reading>) -> String {
+    match reading {
+        None => "Model asked in this run: none".to_string(),
+        Some(r) if r.here => format!(
+            "Model asked in this run: {}, on this computer",
+            r.judge.model
+        ),
+        Some(r) => format!(
+            "Model asked in this run: {}, through {}, outside this computer",
+            r.judge.model, r.judge.provider
+        ),
+    }
+}
+
+/// Who looked at the pages a model found: the engine, a model or both.
+fn who_read(outcome: &Outcome, reading: Option<&Reading>) -> Vec<String> {
+    if outcome.found_by_model == 0 {
+        return Vec::new();
+    }
+    let engine = "Orange followed the visitor's values through the code of these pages, as far as guide.md says what the calls to the framework do.";
+    let Some(reading) = reading else {
+        return vec![format!(
+            "{engine} No model read them in this run, so missing access checks were NOT looked for. {ASK_PAGES}"
+        )];
+    };
+    let (read, left) = (reading.judged.read.len(), reading.judged.not_read.len());
+    let mut out = vec![format!(
+        "{engine} A model also read {read} of {} page functions.",
+        read + left
+    )];
+    if left > 0 {
+        out.push(format!(
+            "{left} page functions were NOT read by the model, so missing access checks were not looked for there. The report lists them at the end, with the reason. Run the same command again to go on."
+        ));
+    }
+    let back = reading.judged.taken_back;
+    if back > 0 {
+        let claims = if back == 1 { "claim" } else { "claims" };
+        out.push(format!(
+            "Asked again about each problem it named, the model took {back} {claims} back."
+        ));
+    }
+    if reading.judged.dropped > 0 {
+        out.push(format!(
+            "{} answers of the model named a line that is not in the code. They were left out.",
+            reading.judged.dropped
+        ));
+    }
+    out
+}
+
+const ASK_PAGES: &str = "With --ask-model, a model reads the pages as well.";
 
 /// PHP files no page reaches through its calls and includes, and all PHP
 /// files. Many of them are a sign that pages were missed.
@@ -329,23 +385,36 @@ fn safe_name(name: &str) -> String {
     }
 }
 
-pub fn run(options: &Options) -> Result<Audit, ScanError> {
-    let outcome = scan::analyse(options)?;
-    let api = OpenApi::from_plan("Orange scan", &outcome.plan, None)?;
-    emit::write_outputs(&options.out, &outcome.plan, &api)?;
+pub fn run(options: &Options, wish: &Wish) -> Result<Audit, PagesError> {
+    let mut outcome = scan::analyse(options)?;
+    let mut reading = None;
+    if wish.ask {
+        let read = judging::read_pages(options, wish, &outcome)?;
+        judging::apply(&mut outcome.plan, &read, &outcome.made_safe);
+        reading = Some(read);
+    }
+    let api = OpenApi::from_plan("Orange scan", &outcome.plan, None).map_err(ScanError::from)?;
+    emit::write_outputs(&options.out, &outcome.plan, &api).map_err(ScanError::from)?;
     let name = project_name(&options.root);
-    let blind = blind_spots(&options.root, &outcome, options.pages.as_ref());
+    let mut blind = blind_spots(&options.root, &outcome, options.pages.as_ref());
+    blind.extend(who_read(&outcome, reading.as_ref()));
+    let asked = model_asked(reading.as_ref());
     let found = findings(&outcome.plan);
     let report = options.out.join(REPORT_FILE);
-    std::fs::write(&report, html(&name, &outcome.plan, &found, &blind)).map_err(|source| {
-        EmitError::Io {
+    let not_read = reading.map_or(Vec::new(), |r| r.judged.not_read);
+    std::fs::write(
+        &report,
+        html(&name, &asked, &outcome.plan, &found, &blind, &not_read),
+    )
+    .map_err(|source| {
+        ScanError::from(EmitError::Io {
             path: report.clone(),
             source,
-        }
+        })
     })?;
     Ok(Audit {
         report,
-        summary: summary(&name, &outcome.plan, &found, &blind),
+        summary: summary(&name, &asked, &outcome.plan, &found, &blind),
         outcome,
     })
 }
@@ -364,15 +433,7 @@ fn classes() -> Vec<IssueClass> {
     all
 }
 
-fn headline(plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> String {
-    /* "No problem" would be wrong when nothing was looked at. */
-    let pages = &plan.endpoints;
-    if !pages.is_empty() && pages.iter().all(|p| p.pack == orange_llm::discover::PACK) {
-        return format!(
-            "{} pages found. They were NOT checked for problems yet.",
-            pages.len()
-        );
-    }
+fn headline(found: &[Finding<'_>], blind: &[String]) -> String {
     let review = found.iter().filter(|f| f.needs_review()).count();
     let likely = found.len() - review;
     let mut text = match likely {
@@ -390,10 +451,16 @@ fn headline(plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> String {
     text
 }
 
-fn summary(name: &str, plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> String {
+fn summary(
+    name: &str,
+    asked: &str,
+    plan: &Plan,
+    found: &[Finding<'_>],
+    blind: &[String],
+) -> String {
     let mut text = format!(
         "\n{name}: {}\n\n  {:<52} likely  to check\n",
-        headline(plan, found, blind),
+        headline(found, blind),
         "problem"
     );
     for class in classes() {
@@ -404,7 +471,7 @@ fn summary(name: &str, plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> 
         ));
     }
     text.push_str(&format!(
-        "\n  pages found: {}, files read: {}\n",
+        "\n  pages found: {}, files read: {}\n  {asked}\n",
         plan.endpoints.len(),
         plan.run.files_scanned
     ));
@@ -445,15 +512,23 @@ text-align:left}td.n,th.n{text-align:right}\
 .soft{color:var(--soft)}code{overflow-wrap:anywhere}dl{margin:0}dt{font-weight:600;margin-top:.5rem}dd{margin:0}\
 ";
 
-fn html(name: &str, plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> String {
+fn html(
+    name: &str,
+    asked: &str,
+    plan: &Plan,
+    found: &[Finding<'_>],
+    blind: &[String],
+    not_read: &[(String, String)],
+) -> String {
     let mut t = format!(
         "<!DOCTYPE html>\n<!--\n  Orange - static analyser (Part 1): source code to a YAML test plan\n  \
          Author: Rhythm113\n-->\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>Orange report: {0}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n\
-         <h1>Security report: {0}</h1>\n<p>{1}</p>\n",
+         <h1>Security report: {0}</h1>\n<p>{1}</p>\n<p class=\"soft\">{2}.</p>\n",
         escape(name),
-        escape(&headline(plan, found, blind))
+        escape(&headline(found, blind)),
+        escape(asked)
     );
     if !blind.is_empty() {
         t.push_str("<div class=\"card warn\"><h3>What was not checked</h3>\n<ul>\n");
@@ -496,6 +571,22 @@ fn html(name: &str, plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> Str
         for finding in listed {
             card(&mut t, finding);
         }
+    }
+
+    if !not_read.is_empty() {
+        t.push_str(
+            "<h2>Pages the model did not read</h2>\n\
+             <p>Orange followed the visitor's values there, but nobody looked for missing access \
+             checks. Nothing here means that these pages are safe.</p>\n<ul>\n",
+        );
+        for (name, why) in not_read {
+            t.push_str(&format!(
+                "<li><code>{}</code>: {}</li>\n",
+                escape(name),
+                escape(why)
+            ));
+        }
+        t.push_str("</ul>\n");
     }
 
     t.push_str(

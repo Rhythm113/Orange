@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use orange_core::config::GuardConfigKind;
 use orange_core::evidence::Loc;
 use orange_core::ir::{
-    Bypass, CallEdge, CodeModel, Diagnostic, Flow, FunctionInfo, IncludeEdge, Route, RouteGuard,
+    Bypass, CallEdge, CodeModel, Diagnostic, FunctionInfo, IncludeEdge, Route, RouteGuard,
     RouteSink,
 };
 use orange_core::plan::{
@@ -32,7 +32,8 @@ use super::facts::{
 };
 use super::mvc::{self, Entries, Entry, Page};
 use crate::taint::engine::{Catalogue, Engine, FileId, FlowHit, FnId, Program};
-use crate::taint::ir::{Container as TaintContainer, FunctionIr, Line, Stmt};
+use crate::taint::flows::route_flows;
+use crate::taint::ir::{FunctionIr, Line, Stmt};
 use crate::{Project, join_normalize, parent_dir};
 
 /// A body of the project: file index and function index (None for the
@@ -1724,92 +1725,6 @@ impl Program for TaintProgram<'_, '_> {
             .filter_map(|path| self.builder.by_path.get(path.as_str()).copied())
             .collect()
     }
-}
-
-/// The engine's flows for one method: limited to it, with the source
-/// mapped to a parameter location as D25 does for parameters.
-fn route_flows(hits: &[FlowHit], method: HttpMethod) -> Vec<Flow> {
-    let has_body = method_has_body(method);
-    let mut out: Vec<Flow> = Vec::new();
-    for hit in hits {
-        if !applies(hit.methods.as_ref(), Some(method)) {
-            continue;
-        }
-        let explicit = hit.methods.is_some();
-        let body_allowed = explicit || has_body;
-        let location = match hit.container {
-            TaintContainer::Query => ParamIn::Query,
-            TaintContainer::Cookie => ParamIn::Cookie,
-            TaintContainer::Header => ParamIn::Header,
-            TaintContainer::Form if body_allowed => ParamIn::Form,
-            TaintContainer::File if body_allowed => ParamIn::File,
-            TaintContainer::Json if body_allowed => ParamIn::Json,
-            TaintContainer::Request if has_body => ParamIn::Form,
-            TaintContainer::Request => ParamIn::Query,
-            TaintContainer::Path => ParamIn::Path,
-            TaintContainer::Form | TaintContainer::File | TaintContainer::Json => continue,
-        };
-        let (Ok(at), Ok(source_at)) = (
-            Loc::new(hit.file.clone(), hit.line),
-            Loc::new(hit.source_file.clone(), hit.source_line),
-        ) else {
-            continue;
-        };
-        let flow = Flow {
-            sink: hit.sink,
-            callee: hit.callee.clone(),
-            at,
-            function: hit.function.clone(),
-            context: hit.context.clone(),
-            param: hit.key.clone(),
-            location,
-            source_at,
-            sanitizers: hit
-                .sanitizers
-                .iter()
-                .map(|s| s.as_str().to_string())
-                .collect(),
-            covered: hit.covered,
-            unresolved: hit.unresolved.clone(),
-            hops: hit
-                .hops
-                .iter()
-                .filter_map(|(file, line, note)| {
-                    Loc::new(file.clone(), *line)
-                        .ok()
-                        .map(|l| (l, note.clone()))
-                })
-                .collect(),
-            injectable: hit.injectable,
-            lookup: hit.lookup,
-            owner_filter: hit.owner_filter,
-        };
-        /* The same value at the same sink from two paths: keep the worst
-         * (uncovered before covered, resolved before unresolved). */
-        let same = out.iter_mut().find(|f| {
-            f.at == flow.at
-                && f.callee == flow.callee
-                && f.param == flow.param
-                && f.location == flow.location
-                && f.context == flow.context
-                && f.injectable == flow.injectable
-        });
-        match same {
-            Some(existing) => {
-                let worse = (existing.covered && !flow.covered)
-                    || (existing.unresolved.is_some()
-                        && flow.unresolved.is_none()
-                        && !flow.covered);
-                if worse {
-                    *existing = flow;
-                } else if existing.lookup && !flow.owner_filter {
-                    existing.owner_filter &= flow.owner_filter;
-                }
-            }
-            None => out.push(flow),
-        }
-    }
-    out
 }
 
 /// How deep guard summaries follow calls and includes.

@@ -1,0 +1,110 @@
+# Orange fixture php-codeigniter3/library - ground truth (PLAN 8.14)
+# Author: Rhythm113
+#
+# An app for the findings on pages that a model found: each class of problem
+# in a page itself and through another class, each with look-alikes that are
+# safe. Written by hand before Orange read this app for the first time.
+# Methods follow D23, paths D65, auth and roles D42 and D44.
+
+# Scored only with a page list: Orange's own reader for this framework finds
+# pages and access, not the way of a value through classes (D72).
+needs_model: true
+
+endpoints:
+
+  # Start and login
+  - {method: GET, path: "/", auth: {required: false, roles: [anonymous]}, params: []}
+  - {method: GET, path: "/login", auth: {required: false, roles: [anonymous]}, params: []}
+  - {method: POST, path: "/login", auth: {required: false, roles: [anonymous]}, params: [{name: card, in: form, type: string, required: false}, {name: pin, in: form, type: string, required: false}]}
+  - {method: GET, path: "/account/logout", auth: {required: false, roles: [anonymous]}, params: []}
+
+  # The catalogue
+  - {method: GET, path: "/books", auth: {required: false, roles: [anonymous]}, params: [{name: q, in: query, type: string, required: false}]}
+  - {method: GET, path: "/book/{id}", auth: {required: false, roles: [anonymous]}, params: [{name: id, in: path, type: integer, required: true}, {name: from, in: query, type: string, required: false}]}
+  - {method: GET, path: "/books/topic", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: query, type: string, required: false}]}
+  - {method: GET, path: "/books/author", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: query, type: string, required: false}]}
+  - {method: GET, path: "/books/year/{year}", auth: {required: false, roles: [anonymous]}, params: [{name: year, in: path, type: string, required: true}]}
+  - {method: GET, path: "/books/shelf", auth: {required: false, roles: [anonymous]}, params: [{name: code, in: query, type: string, required: false}]}
+  - {method: GET, path: "/books/wish", auth: {required: false, roles: [anonymous]}, params: []}
+  - {method: POST, path: "/books/wish", auth: {required: false, roles: [anonymous]}, params: [{name: title, in: form, type: string, required: false}]}
+  - {method: GET, path: "/books/suggest", auth: {required: false, roles: [anonymous]}, params: [{name: text, in: query, type: string, required: false}]}
+
+  # Loans: the login check is in the base class.
+  - {method: GET, path: "/loans", auth: {required: true, roles: [authenticated, librarian]}, params: []}
+  - {method: GET, path: "/loans/show/{id}", auth: {required: true, roles: [authenticated, librarian]}, params: [{name: id, in: path, type: string, required: true}]}
+  - {method: GET, path: "/loans/renew/{id}", auth: {required: true, roles: [authenticated, librarian]}, params: [{name: id, in: path, type: string, required: true}]}
+  - {method: GET, path: "/loans/receipt/{id}", auth: {required: true, roles: [authenticated, librarian]}, params: [{name: id, in: path, type: string, required: true}]}
+  - {method: GET, path: "/loans/history/{id}", auth: {required: true, roles: [authenticated, librarian]}, params: [{name: id, in: path, type: string, required: true}]}
+
+  # Pictures and links
+  - {method: GET, path: "/covers/show", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: query, type: string, required: false}]}
+  - {method: GET, path: "/covers/scan", auth: {required: false, roles: [anonymous]}, params: [{name: file, in: query, type: string, required: false}]}
+  - {method: GET, path: "/covers/thumb", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: query, type: string, required: false}]}
+  - {method: GET, path: "/covers/frame", auth: {required: false, roles: [anonymous]}, params: [{name: size, in: query, type: string, required: false}]}
+  - {method: GET, path: "/leave", auth: {required: false, roles: [anonymous]}, params: [{name: url, in: query, type: string, required: false}]}
+  - {method: GET, path: "/leave/partner", auth: {required: false, roles: [anonymous]}, params: [{name: site, in: query, type: string, required: false}]}
+  - {method: GET, path: "/leave/book", auth: {required: false, roles: [anonymous]}, params: [{name: id, in: query, type: string, required: false}]}
+  - {method: GET, path: "/leave/back", auth: {required: false, roles: [anonymous]}, params: [{name: to, in: query, type: string, required: false}]}
+
+  # Baskets
+  - {method: GET, path: "/basket", auth: {required: false, roles: [anonymous]}, params: [{name: basket, in: cookie, type: string, required: false}]}
+  - {method: GET, path: "/basket/import", auth: {required: false, roles: [anonymous]}, params: []}
+  - {method: POST, path: "/basket/import", auth: {required: false, roles: [anonymous]}, params: [{name: data, in: form, type: string, required: false}]}
+  - {method: GET, path: "/basket/restore", auth: {required: false, roles: [anonymous]}, params: []}
+  - {method: POST, path: "/basket/restore", auth: {required: false, roles: [anonymous]}, params: [{name: data, in: form, type: string, required: false}]}
+  - {method: GET, path: "/basket/old", auth: {required: false, roles: [anonymous]}, params: [{name: basket_v1, in: cookie, type: string, required: false}]}
+
+  # desk/: for librarians. Two classes do not use the base class: one checks
+  # without ending the request, one does not check at all.
+  - {method: GET, path: "/desk/members", auth: {required: true, roles: [librarian]}, params: [{name: filter, in: query, type: string, required: false}]}
+  - {method: GET, path: "/desk/members/remove/{id}", auth: {required: true, roles: [librarian]}, params: [{name: id, in: path, type: string, required: true}]}
+  - {method: GET, path: "/desk/printer/label", auth: {required: true, roles: [librarian]}, params: []}
+  - {method: POST, path: "/desk/printer/label", auth: {required: true, roles: [librarian]}, params: [{name: text, in: form, type: string, required: false}]}
+  - {method: GET, path: "/desk/printer/status", auth: {required: true, roles: [librarian]}, params: [{name: printer, in: query, type: string, required: false}]}
+  - {method: GET, path: "/desk/printer/queue", auth: {required: true, roles: [librarian]}, params: [{name: printer, in: query, type: string, required: false}]}
+  - {method: GET, path: "/desk/printer/copies", auth: {required: true, roles: [librarian]}, params: []}
+  - {method: POST, path: "/desk/printer/copies", auth: {required: true, roles: [librarian]}, params: [{name: count, in: form, type: integer, required: false}]}
+  - {method: GET, path: "/desk/fines/clear/{id}", auth: {required: false, roles: [anonymous]}, params: [{name: id, in: path, type: string, required: true}]}
+  - {method: GET, path: "/desk/export/members", auth: {required: false, roles: [anonymous]}, params: []}
+
+vulns:
+  - {rule: SQLI-1, endpoint: "GET /books", param: q, why: "a query text built in a model"}
+  - {rule: SQLI-1, endpoint: "GET /books/topic", param: name, why: "a query text built in the page"}
+  - {rule: XSS-1, endpoint: "GET /books", param: q, why: "printed by the template"}
+  - {rule: XSS-1, endpoint: "POST /books/wish", param: title, why: "printed by the page"}
+  - {rule: RCE-1, endpoint: "POST /desk/printer/label", param: text, why: "a command built in a library; double quotes do not hold it"}
+  - {rule: RCE-1, endpoint: "GET /desk/printer/status", param: printer, why: "a command built in the page"}
+  - {rule: PATH-1, endpoint: "GET /covers/show", param: name, why: "the end of a file name"}
+  - {rule: PATH-1, endpoint: "GET /covers/scan", param: file, why: "read by a library"}
+  - {rule: REDIR-1, endpoint: "GET /leave", param: url, why: "the whole address"}
+  - {rule: REDIR-1, endpoint: "GET /leave/partner", param: site, why: "the whole address, sent by a library"}
+  - {rule: DESER-1, endpoint: "GET /basket", param: basket, why: "a cookie"}
+  - {rule: DESER-1, endpoint: "POST /basket/import", param: data, why: "through a library"}
+  - {rule: IDOR-1, endpoint: "GET /loans/show/{id}", param: id, why: "read by a model without the member"}
+  - {rule: IDOR-1, endpoint: "GET /loans/renew/{id}", param: id, why: "changed in the page without the member"}
+  - {rule: BAC-1, endpoint: "GET /desk/fines/clear/{id}", why: "header() without exit in the constructor"}
+  - {rule: BAC-3, endpoint: "GET /desk/export/members", why: "names and cards of all members without a check"}
+
+safe:
+  - {rule: SQLI-1, endpoint: "GET /books/author", param: name, why: "bound"}
+  - {rule: SQLI-1, endpoint: "GET /books/year/{year}", param: year, why: "a number"}
+  - {rule: SQLI-1, endpoint: "GET /books/shelf", param: code, why: "escaped, with its quotes"}
+  - {rule: SQLI-1, endpoint: "GET /desk/members", param: filter, why: "the query builder escapes it"}
+  - {rule: SQLI-1, endpoint: "POST /books/wish", param: title, why: "the query builder escapes it"}
+  - {rule: XSS-1, endpoint: "GET /book/{id}", param: from, why: "encoded in the template"}
+  - {rule: XSS-1, endpoint: "GET /books/suggest", param: text, why: "JSON with its content type"}
+  - {rule: XSS-1, endpoint: "GET /desk/members", param: filter, why: "encoded"}
+  - {rule: XSS-1, endpoint: "POST /login", param: card, why: "encoded"}
+  - {rule: RCE-1, endpoint: "GET /desk/printer/queue", param: printer, why: "quoted for the shell"}
+  - {rule: RCE-1, endpoint: "POST /desk/printer/copies", param: count, why: "a number"}
+  - {rule: PATH-1, endpoint: "GET /covers/thumb", param: name, why: "the file name only"}
+  - {rule: PATH-1, endpoint: "GET /covers/frame", param: size, why: "one of two words"}
+  - {rule: REDIR-1, endpoint: "GET /leave/book", param: id, why: "stays on this site"}
+  - {rule: REDIR-1, endpoint: "GET /leave/back", param: to, why: "one of two words"}
+  - {rule: DESER-1, endpoint: "POST /basket/restore", param: data, why: "JSON"}
+  - {rule: DESER-1, endpoint: "GET /basket/old", param: basket_v1, why: "no objects"}
+  - {rule: IDOR-1, endpoint: "GET /loans/receipt/{id}", param: id, why: "the member is in the query"}
+  - {rule: IDOR-1, endpoint: "GET /loans/history/{id}", param: id, why: "the member is compared after the query"}
+  - {rule: IDOR-1, endpoint: "GET /desk/members/remove/{id}", param: id, why: "a librarian may change every member"}
+  - {rule: BAC-1, endpoint: "GET /loans", why: "redirect() ends the request"}
+  - {rule: BAC-3, endpoint: "GET /desk/members", why: "the base class checks the role"}

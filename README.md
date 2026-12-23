@@ -67,8 +67,13 @@ Your version is always used and never written over. After a change in `guide.md`
 run with `--ask-model` again, so that the pages are listed anew. After a change
 in `pages.yaml` a plain audit is enough and asks no model.
 
-Pages found this way are in `openapi.yaml`, but they are **not checked for
-problems yet**; the report says so.
+The pages are then checked for problems twice. Orange follows the visitor's
+values through the code by itself; `guide.md` tells it what the calls to the
+framework do, in the part "What calls do". And the model reads the pages with the
+highest risk, 200 in one run (`max_pages` in `model.toml`). A problem that only
+the model names is never called "very likely real". The report lists the pages the
+model did not read; answers are kept, so a second run goes on where the first one
+stopped.
 
 ### See what a language model would be asked, and the price
 
@@ -85,7 +90,8 @@ uses your version and never writes over it:
 | File | For |
 |------|-----|
 | `dry-run/` | one text file per question, exactly as it would be sent |
-| `prompts/analyse.md` | the instructions for the model |
+| `prompts/analyse.md` | what the model is told before it reads a page |
+| `prompts/check.md` | what it is told when it looks at one of its claims again |
 | `model.toml` | which model, the token budget, prices |
 
 Passwords and keys in the code are replaced by `<REDACTED:...>`. That is best
@@ -132,7 +138,8 @@ which you can correct. Orange's own engine then turns the code into the API spec
 and looks for the problems. A new framework needs no new version of Orange.
 
 With `--ask-model` Orange finds the pages, parameters and logins of PHP projects
-in other frameworks. This is what works without a model:
+in other frameworks, and looks for all these problems in them. This is what works
+without a model:
 
 | Project | Finds pages, parameters, login and roles | Looks for problems |
 |---------|------------------------------------------|--------------------|
@@ -172,7 +179,21 @@ serves to measure how well the model step reads a framework.
   On two large real projects the same model found 97% of the page functions
   that Orange's own reader knows. Who may open a page was much weaker: in the
   larger comparison both gave the same answer for 73% of the pages.
-- **Next:** find the problems in those pages (Phase 6).
+- **Problems in those pages:** built. On two sample apps with 28 seeded problems,
+  comments taken out of the code first:
+
+  | | Found | Extra ones |
+  |-|-------|------------|
+  | Orange's engine alone | 27 of 28 | 0 |
+  | Engine and a model on the same machine (`qwen3.5:35b`) | 28 of 28 | 8, of which 7 say only "possible" |
+
+  Orange was improved with the help of these apps too, so expect less on yours.
+  On a first large real project, engine and the same model named 607 likely
+  problems, 487 of them script injection (XSS). Nobody has checked them by hand
+  yet, so many may be false or the same place counted for several pages.
+  The report names the model that was asked. Orange never shows the comments
+  in the code to the model that looks for problems: a comment that said "this is
+  safe" had made it keep quiet.
 
 The full plan, decisions and results are in [docs/PLAN.md](docs/PLAN.md).
 
@@ -222,8 +243,9 @@ roles = ["staff"]
 
 ## Known limits today
 
-- Frameworks: see "Which projects can it check?". Pages found by a model are not
-  checked for problems yet, and only PHP can be read.
+- Frameworks: see "Which projects can it check?". Only PHP can be read.
+- In pages found by a model, a call that `guide.md` does not explain, or explains
+  wrongly, can hide a problem or invent one.
 - CodeIgniter 3: when a settings file is missing from the copy, a warning says
   what Orange assumed.
 - Guards are read from session checks, credential checks, functions and
@@ -231,8 +253,8 @@ roles = ["staff"]
   in `orange.toml`.
 - IDOR findings always need a person: without the LLM layer Orange cannot tell
   whether a record belongs to the user.
-- Class methods and method calls are not followed; `match` is not read as a
-  front-controller dispatch.
+- Without a model, class methods and method calls are not followed; `match` is not
+  read as a front-controller dispatch.
 - `.htaccess` deny rules are honoured as Apache would; on nginx those files are
   reachable.
 - A model is asked only with `--ask-model`; `orange scan` never asks one.

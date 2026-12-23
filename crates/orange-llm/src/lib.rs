@@ -14,7 +14,9 @@
  *   learn      the questions that fill the guide
  *   pagelist   pages.yaml: the pages
  *   discover   finds the pages with the guide
+ *   follow     follows the visitor's values through a page's code
  *   pages      one question per page
+ *   judge      asks about the pages and checks the lines in the answers
  *   answers    the answer formats
  *   ask        asks: cache, budget, check, second try, fallback
  *   provider   Bedrock, Anthropic, OpenAI-style services
@@ -25,7 +27,9 @@ pub mod ask;
 pub mod cache;
 pub mod code;
 pub mod discover;
+pub mod follow;
 pub mod guide;
+pub mod judge;
 pub mod learn;
 pub mod pagelist;
 pub mod pages;

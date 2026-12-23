@@ -148,7 +148,7 @@ pub fn prepare(options: &Options, wish: &Wish) -> Result<Option<ModelPages>, Pag
         let mut notes = Vec::new();
         if by_hand && wish.ask {
             notes.push(
-                "pages.yaml was changed by hand, so it is used as it is and no model was asked. Delete it to let the model list the pages again.".to_string(),
+                "pages.yaml was changed by hand, so it is used as it is and no model listed the pages. Delete it to let the model list the pages again.".to_string(),
             );
         }
         if !by_hand && old_guide.as_ref().is_some_and(|g| g.changed) {
@@ -200,6 +200,7 @@ fn ask(
         paths: &sources.paths,
         outline: &sources.outline,
         read: &read,
+        catalogue: scan::catalogue(),
     };
     let say = |text: &str| eprintln!("  {text}");
     let mut job = Job {
@@ -265,6 +266,7 @@ pub fn first_question(
         paths: &sources.paths,
         outline: &sources.outline,
         read: &read,
+        catalogue: scan::catalogue(),
     };
     let job = Job {
         asker: &mut asker,

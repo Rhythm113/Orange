@@ -20,4 +20,19 @@ final class FileController
         $response->getBody()->write((string) file_get_contents($path));
         return $response->withHeader('Content-Type', 'application/octet-stream');
     }
+
+    public function manual(Request $request, Response $response): Response
+    {
+        $part = $request->getQueryParams()['part'] ?? 'index';
+        $text = file_get_contents(__DIR__ . '/../../var/manuals/' . $part . '.txt');
+        $response->getBody()->write((string) $text);
+        return $response->withHeader('Content-Type', 'text/plain');
+    }
+
+    public function drawing(Request $request, Response $response): Response
+    {
+        $number = (int) ($request->getQueryParams()['number'] ?? 0);
+        $response->getBody()->write((string) file_get_contents(__DIR__ . '/../../var/drawings/' . $number . '.svg'));
+        return $response->withHeader('Content-Type', 'image/svg+xml');
+    }
 }

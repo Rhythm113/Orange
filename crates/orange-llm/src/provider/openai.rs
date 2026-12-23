@@ -9,6 +9,7 @@
  * address nobody chose. A local address never goes through a proxy.
  */
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
@@ -25,6 +26,9 @@ const MAX_REPLY: usize = 8 * 1024 * 1024;
 /// The longest wait a service may ask for between two tries.
 const MAX_WAIT: Duration = Duration::from_secs(30);
 
+/// A large model on a slow disk takes many minutes to load.
+const LOADING: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Debug)]
 pub(crate) struct OpenAi {
     client: reqwest::Client,
@@ -36,6 +40,8 @@ pub(crate) struct OpenAi {
     new_limit_name: bool,
     /// Tokens of room to ask for, when Ollama answers at the address.
     ollama_room: Option<u64>,
+    /// Ollama has answered, so the model is in memory.
+    loaded: AtomicBool,
     effort: Effort,
 }
 
@@ -107,6 +113,7 @@ impl OpenAi {
             strict: settings.strict_answers,
             new_limit_name: is_openai_itself(address),
             ollama_room: None,
+            loaded: AtomicBool::new(false),
             effort: settings.effort,
         })
     }
@@ -238,6 +245,11 @@ impl OpenAi {
     /// service asked for it or the error is one that passes.
     async fn send(&self, body: &Value) -> Result<Response, (Failure, Option<Duration>)> {
         let mut call = self.client.post(&self.url).json(body);
+        /* Ollama loads the model with the first question, and starts over
+         * when nobody waits for it: from a slow disk that never ends. */
+        if self.ollama_room.is_some() && !self.loaded.load(Ordering::Relaxed) {
+            call = call.timeout(LOADING);
+        }
         if let Some(key) = &self.key {
             call = call.bearer_auth(key.expose());
         }
@@ -264,6 +276,7 @@ impl OpenAi {
             return Err((Failure::new(kind_of_status(status), text), wait));
         }
         if self.ollama_room.is_some() {
+            self.loaded.store(true, Ordering::Relaxed);
             return ollama_response(&bytes).ok_or_else(|| {
                 let text = "the reply is not in the format of Ollama";
                 (Failure::new(FailureKind::Other, text), None)

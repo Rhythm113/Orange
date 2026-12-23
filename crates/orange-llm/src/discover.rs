@@ -16,10 +16,12 @@ use orange_core::evidence::Loc;
 use orange_core::ir::{Route, RouteGuard};
 use orange_core::outline::{CLOSURE, Function, Outline, TOP_LEVEL};
 use orange_core::plan::{Body, GuardKind, GuardScope, Handler, HttpMethod, ParamIn, Parameter};
+use orange_lang::taint::flows::route_flows;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::code::{Index, Project, numbered, piece};
+use crate::follow::{Language, Start, checks_that_go_on, follow};
 use crate::guide::{From, Guide, one_line};
 use crate::learn::{Job, http_ending, list, object, one_of, short, text};
 use crate::pagelist::{Checked, OpenTo, Page, PageList, name_of};
@@ -80,7 +82,7 @@ struct Entry {
     function: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Who {
     kind: String,
@@ -680,29 +682,21 @@ fn who_gets_in(
         };
         groups.entry((file, d.class)).or_default().push(i);
     }
-    /* Pages of one function get one answer. */
-    let mut questions: Vec<(Option<usize>, Vec<usize>)> = Vec::new();
+    let pages_of_table: BTreeSet<usize> = drafts.iter().filter_map(|d| d.class).collect();
+    let mut questions: Vec<(Option<usize>, Vec<Unit>)> = Vec::new();
     for ((_, class), of_group) in groups {
-        let mut functions: Vec<usize> = Vec::new();
-        for i in of_group {
-            if !functions.contains(&drafts[i].function) {
-                functions.push(drafts[i].function);
-            }
-        }
-        for part in functions.chunks(PAGES_AT_ONCE) {
+        let units = units(project, index, drafts, &pages_of_table, &of_group);
+        for part in units.chunks(PAGES_AT_ONCE) {
             questions.push((class, part.to_vec()));
         }
     }
     let count = questions.len();
-    let mut answers: HashMap<(Option<usize>, usize), Who> = HashMap::new();
-    let pages_of_table: BTreeSet<usize> = drafts.iter().filter_map(|d| d.class).collect();
+    let mut answers: HashMap<usize, Who> = HashMap::new();
     let mut unanswered = 0;
     let mut unknown_checks = 0;
     let mut reason = String::new();
-    for (n, (class, functions)) in questions.into_iter().enumerate() {
+    for (n, (class, units)) in questions.into_iter().enumerate() {
         (job.say)(&format!("who may open the pages: {} of {count}", n + 1));
-        let keys: Vec<(String, usize)> =
-            functions.iter().map(|&f| (key_of(outline, f), f)).collect();
         let (mut facts, shown) = access_facts(
             project,
             index,
@@ -710,31 +704,16 @@ fn who_gets_in(
             job.room(),
             &About {
                 drafts,
-                pages_of_table: &pages_of_table,
                 class,
-                keys: &keys,
+                units: &units,
             },
         );
         /* A page can only be stopped by code that runs for it. */
-        let checks: Vec<Vec<String>> = keys
+        let checks: Vec<Vec<String>> = units
             .iter()
-            .map(|(_, f)| {
-                let of_entry: Vec<usize> = drafts
-                    .iter()
-                    .filter(|d| d.function == *f && d.class == class)
-                    .filter_map(|d| d.entry.as_ref())
-                    .flat_map(|(file, line)| {
-                        let source = (project.read)(file).unwrap_or_default();
-                        let lines = around(outline, file, *line);
-                        let text: String =
-                            lines.into_iter().map(|l| numbered(&source, l, l)).collect();
-                        named_checks(index, file, &text, &pages_of_table)
-                    })
-                    .collect();
-                checks_of(index, guide, class, *f, &shown, &of_entry)
-            })
+            .map(|u| checks_of(index, guide, class, u.function, &shown, &u.named))
             .collect();
-        for ((key, _), checks) in keys.iter().zip(&checks) {
+        for (Unit { key, .. }, checks) in units.iter().zip(&checks) {
             let own = checks.get(2..).unwrap_or_default();
             let runs = match own.is_empty() {
                 true => "no other function of the project".to_string(),
@@ -742,20 +721,20 @@ fn who_gets_in(
             };
             let _ = writeln!(facts, "  {}: runs {}", one_line(key), one_line(&runs));
         }
-        let fields: Vec<(&str, Value)> = keys
+        let fields: Vec<(&str, Value)> = units
             .iter()
             .zip(&checks)
-            .map(|((key, _), checks)| (key.as_str(), who_schema(checks)))
+            .map(|(unit, checks)| (unit.key.as_str(), who_schema(checks)))
             .collect();
         match job.ask::<BTreeMap<String, Who>>("access", &facts, object(&fields), |a| {
-            match keys.iter().find(|(k, _)| !a.contains_key(k)) {
-                Some((k, _)) => Err(format!("the page \"{k}\" is missing")),
+            match units.iter().find(|u| !a.contains_key(&u.key)) {
+                Some(u) => Err(format!("the page \"{}\" is missing", u.key)),
                 None => Ok(()),
             }
         }) {
             Ok(mut answer) => {
-                for ((key, f), checks) in keys.into_iter().zip(checks) {
-                    if let Some(mut who) = answer.remove(&key) {
+                for (unit, checks) in units.into_iter().zip(checks) {
+                    if let Some(mut who) = answer.remove(&unit.key) {
                         if who.access != "public" && leans_on_other(outline, &who, &shown, &checks)
                         {
                             unknown_checks += 1;
@@ -765,17 +744,17 @@ fn who_gets_in(
                         {
                             who.access = "public".to_string();
                         } else if who.check == ITSELF {
-                            who.check = outline.label(f);
+                            who.check = outline.label(unit.function);
                         } else if !checks.contains(&who.check) && who.access != "public" {
                             unknown_checks += 1;
                             who.access.clear();
                         }
-                        answers.insert((class, f), who);
+                        answers.extend(unit.drafts.iter().map(|&d| (d, who.clone())));
                     }
                 }
             }
             Err(problem) => {
-                unanswered += functions.len();
+                unanswered += units.len();
                 reason = problem.to_string();
             }
         }
@@ -787,8 +766,8 @@ fn who_gets_in(
     }
 
     let mut pages = Vec::new();
-    for d in drafts {
-        let who = answers.get(&(d.class, d.function));
+    for (i, d) in drafts.iter().enumerate() {
+        let who = answers.get(&i);
         let (open_to, check) = match who {
             None => (OpenTo::Unknown, String::new()),
             Some(who) => {
@@ -874,11 +853,65 @@ fn key_of(outline: &Outline, function: usize) -> String {
 /// Pages of one class or file, for one question.
 struct About<'a> {
     drafts: &'a [Draft],
-    /// Classes with pages.
-    pages_of_table: &'a BTreeSet<usize>,
     class: Option<usize>,
-    /// The name of each page in the question, and its function.
-    keys: &'a [(String, usize)],
+    units: &'a [Unit],
+}
+
+/// The addresses of one function that share an answer.
+#[derive(Debug, Clone)]
+struct Unit {
+    /// The name in the question.
+    key: String,
+    function: usize,
+    drafts: Vec<usize>,
+    /// Functions of the classes named at the entries of these addresses.
+    named: BTreeSet<usize>,
+}
+
+/// Addresses of one function get one answer, unless the entries in a table
+/// name different checks: the same function may be guarded at one address
+/// and open at another.
+fn units(
+    project: &Project<'_>,
+    index: &Index<'_>,
+    drafts: &[Draft],
+    pages_of_table: &BTreeSet<usize>,
+    of_group: &[usize],
+) -> Vec<Unit> {
+    let outline = index.outline;
+    let mut out: Vec<Unit> = Vec::new();
+    for &i in of_group {
+        let d = &drafts[i];
+        let named = d.entry.as_ref().map_or(BTreeSet::new(), |(file, line)| {
+            let source = (project.read)(file).unwrap_or_default();
+            let lines = around(outline, file, *line);
+            let text: String = lines.into_iter().map(|l| numbered(&source, l, l)).collect();
+            named_checks(index, file, &text, pages_of_table)
+        });
+        match out
+            .iter_mut()
+            .find(|u| u.function == d.function && u.named == named)
+        {
+            Some(unit) => unit.drafts.push(i),
+            None => out.push(Unit {
+                key: key_of(outline, d.function),
+                function: d.function,
+                drafts: vec![i],
+                named,
+            }),
+        }
+    }
+    let twice: Vec<bool> = out
+        .iter()
+        .map(|u| out.iter().filter(|o| o.function == u.function).count() > 1)
+        .collect();
+    for (unit, twice) in out.iter_mut().zip(twice) {
+        if twice {
+            let path = one_line(&drafts[unit.drafts[0]].path);
+            unit.key = format!("{} at {path}", unit.key);
+        }
+    }
+    out
 }
 
 /// The line of an entry, and the first and last line of every function
@@ -923,7 +956,7 @@ fn checks_of(
     class: Option<usize>,
     page: usize,
     shown: &BTreeSet<usize>,
-    of_entry: &[usize],
+    of_entry: &BTreeSet<usize>,
 ) -> Vec<String> {
     let outline = index.outline;
     let mut start = constructors(index, class);
@@ -1026,9 +1059,8 @@ fn access_facts(
 ) -> (String, BTreeSet<usize>) {
     let About {
         drafts,
-        pages_of_table,
         class,
-        keys,
+        units,
     } = *about;
     let outline = index.outline;
     let mut files: HashMap<String, String> = HashMap::new();
@@ -1054,16 +1086,15 @@ fn access_facts(
      * text, where they are in the order they run. */
     let mut pages = String::new();
     let mut start = constructors(index, class);
-    for (key, f) in keys {
-        let info = &outline.functions[*f];
-        let of_page = drafts
-            .iter()
-            .filter(|d| d.function == *f && d.class == class);
+    for unit in units {
+        let (key, f) = (&unit.key, unit.function);
+        let info = &outline.functions[f];
+        let of_page = unit.drafts.iter().map(|&d| &drafts[d]);
         let addresses: Vec<&str> = of_page.map(|d| d.path.as_str()).collect();
         let title = format!(
             "page \"{key}\", address {}{}",
             addresses.join(", "),
-            no_condition(outline, *f)
+            no_condition(outline, f)
         );
         add(
             &mut pages,
@@ -1109,12 +1140,10 @@ fn access_facts(
      * entries: what is not shown cannot be mixed up. */
     let mut entries = String::new();
     let mut of_table: Vec<usize> = Vec::new();
-    for (key, f) in keys {
+    for unit in units {
+        let key = &unit.key;
         let mut lines: BTreeSet<(&str, u32)> = BTreeSet::new();
-        for d in drafts
-            .iter()
-            .filter(|d| d.function == *f && d.class == class)
-        {
+        for d in unit.drafts.iter().map(|&d| &drafts[d]) {
             let Some((file, line)) = &d.entry else {
                 continue;
             };
@@ -1128,7 +1157,7 @@ fn access_facts(
             continue;
         };
         let text: String = lines.iter().map(|(file, l)| code(file, *l, *l)).collect();
-        of_table.extend(named_checks(index, file, &text, pages_of_table));
+        of_table.extend(&unit.named);
         add(
             &mut entries,
             format!("entry of page \"{key}\" in {file}, with the groups around it"),
@@ -1149,8 +1178,9 @@ fn access_facts(
         };
         guide.always.contains(&f.file) && f.name != CLOSURE && only(f)
     }));
-    shown.extend(keys.iter().map(|(_, f)| *f));
-    start.extend(keys.iter().map(|(_, f)| *f));
+    let before = start.len();
+    shown.extend(units.iter().map(|u| u.function));
+    start.extend(units.iter().map(|u| u.function));
     let mut called = of_table;
     called.extend(index.reached(&start, class, SHOWN_DEPTH));
     called.extend(guide.always.iter().filter_map(|f| index.top_of(f)));
@@ -1194,7 +1224,7 @@ fn access_facts(
     for part in [&helpers, &always, &entries, &first, &pages] {
         facts.push_str(part);
     }
-    if start.len() == keys.len() && class.is_some() {
+    if before == 0 && class.is_some() {
         facts.push_str("(this class and the classes it is built on have no constructor)\n");
     }
     if !left_out.is_empty() {
@@ -1211,14 +1241,57 @@ fn access_facts(
 
 /// The pages of the list with what the code says about them: where the
 /// function is, and the request values it reads.
-pub fn routes(checked: &Checked, guide: &Guide, outline: &Outline) -> Vec<Route> {
+///
+/// With `language` the values of the visitor are followed as well.
+pub fn routes(
+    checked: &Checked,
+    guide: &Guide,
+    outline: &Outline,
+    language: Option<Language<'_>>,
+) -> Vec<Route> {
     let index = Index::new(outline);
     let calls = input_calls(guide);
-    checked
-        .pages
-        .iter()
-        .filter_map(|(page, f)| route(&index, &calls, page, *f))
-        .collect()
+    let mut found: Vec<(Route, Start)> = Vec::new();
+    let mut pages: Vec<&Page> = Vec::new();
+    for (page, f) in &checked.pages {
+        let start = Start {
+            function: *f,
+            class: page
+                .function
+                .split_once("::")
+                .and_then(|(name, _)| index.class(name)),
+            in_path: page
+                .path
+                .split('/')
+                .filter_map(|p| p.strip_prefix('{')?.strip_suffix('}'))
+                .map(str::to_string)
+                .collect(),
+        };
+        if let Some(route) = route(&index, &calls, page, *f) {
+            pages.push(page);
+            found.push((route, start));
+        }
+    }
+    let (mut routes, starts): (Vec<Route>, Vec<Start>) = found.into_iter().unzip();
+    if let Some(language) = language {
+        /* The model said who gets in; whether the check stops the page can
+         * be read from the code. */
+        let check = |page: &Page| index.named(&page.check);
+        let checks: BTreeSet<usize> = checked.pages.iter().filter_map(|(p, _)| check(p)).collect();
+        let go_on = checks_that_go_on(&index, language, &checks);
+        for (page, route) in pages.into_iter().zip(&mut routes) {
+            for guard in &mut route.guards {
+                if check(page).is_some_and(|c| go_on.contains_key(&c)) {
+                    guard.enforced = false;
+                }
+            }
+        }
+        let hits = follow(&index, guide, language, &starts);
+        for (route, hits) in routes.iter_mut().zip(hits) {
+            route.flows = route_flows(&hits, route.method);
+        }
+    }
+    routes
 }
 
 fn route(index: &Index<'_>, calls: &HashMap<&str, From>, page: &Page, f: usize) -> Option<Route> {

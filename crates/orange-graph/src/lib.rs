@@ -10,8 +10,9 @@
  * rules arrive in Phase 3.
  */
 
-mod bac;
+pub mod bac;
 pub mod dump;
+pub mod opinion;
 mod roles;
 mod taint;
 

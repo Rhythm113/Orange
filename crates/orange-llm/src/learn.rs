@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use orange_core::outline::{CLOSURE, Class, Function, Outline, TOP_LEVEL};
+use orange_lang::taint::CallKind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -20,7 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::ask::{Asker, Unresolved};
 use crate::code::{Index, Project, piece};
 use crate::discover::address_args;
-use crate::guide::{AddressRule, From, Guide, Input, Letters, one_line, under};
+use crate::guide::{AddressRule, Does, From, Guide, Input, Known, Letters, one_line, under};
 use crate::prompts::Prompt;
 use crate::redact::Redactor;
 use crate::request::{Request, estimate};
@@ -35,6 +36,10 @@ const MAX_EXAMPLES: usize = 5;
 /// Files shown because they look like a table of addresses.
 const MAX_TABLES: usize = 2;
 const MAX_CALLS: usize = 45;
+/// Calls that lead out of the project: how many in one question, and in
+/// all of them.
+const OUTSIDE_AT_ONCE: usize = 30;
+const MAX_OUTSIDE: usize = 180;
 const NO_ADDRESS: &str = "no address";
 /// Files that hold links.
 const LINKED_IN: [&str; 7] = ["php", "phtml", "html", "htm", "twig", "tpl", "js"];
@@ -376,6 +381,7 @@ pub fn learn(project: &Project<'_>, job: &mut Job<'_>) -> Result<Guide, Unresolv
     address(project, &index, &about, job, &mut guide);
     names_question(&index, &about, job, &mut guide);
     inputs(project.outline, &about, job, &mut guide);
+    outside_calls(project, &index, &about, job, &mut guide);
 
     let facts = format!("{about}CODE:\n{code}");
     if let Some(answer) = job.try_ask::<Checks>(
@@ -1202,6 +1208,81 @@ fn inputs(outline: &Outline, about: &str, job: &mut Job<'_>, guide: &mut Guide) 
     }
 }
 
+/// Asks what the calls do that lead out of the project and that the
+/// language does not know: the database, templates, redirects.
+fn outside_calls(
+    project: &Project<'_>,
+    index: &Index<'_>,
+    about: &str,
+    job: &mut Job<'_>,
+    guide: &mut Guide,
+) {
+    let Some(catalogue) = project.catalogue else {
+        return;
+    };
+    let inputs: BTreeSet<&str> = guide.inputs.iter().map(|i| i.call.as_str()).collect();
+    /* How often, and one place to show. */
+    let mut found: BTreeMap<String, (usize, &str, u32)> = BTreeMap::new();
+    for (i, f) in index.outline.functions.iter().enumerate() {
+        for call in &f.calls {
+            let plain = call.written.len() == call.name.len();
+            let known = if plain {
+                catalogue.function(&call.name.to_lowercase()) != CallKind::Unknown
+            } else {
+                catalogue.knows_method(&call.name.to_lowercase())
+            };
+            if known
+                || call.key
+                || call.name.starts_with("__")
+                || call.name.starts_with('$')
+                || inputs.contains(call.written.as_str())
+                || index.callee(i, None, call).is_some()
+            {
+                continue;
+            }
+            let entry = found.entry(index.key_of(i, call));
+            entry.or_insert((0, &f.file, call.line)).0 += 1;
+        }
+    }
+    let mut calls: Vec<(String, (usize, &str, u32))> = found.into_iter().collect();
+    calls.sort_by(|a, b| (b.1.0, &a.0).cmp(&(a.1.0, &b.0)));
+    calls.truncate(MAX_OUTSIDE);
+    calls.sort_by(|a, b| a.0.cmp(&b.0));
+    let kinds: Vec<&str> = Does::ALL
+        .map(Does::word)
+        .into_iter()
+        .chain([NONE])
+        .collect();
+    for part in calls.chunks(OUTSIDE_AT_ONCE) {
+        let mut facts = format!("{about}CALLS, how often, and one line with it:\n");
+        for (name, (n, file, line)) in part {
+            let shown = (project.read)(file)
+                .and_then(|t| {
+                    t.lines()
+                        .nth((*line as usize).saturating_sub(1))
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            let shown: String = one_line(shown.trim()).chars().take(160).collect();
+            let _ = writeln!(facts, "  {} ({n})   {shown}", one_line(name));
+        }
+        let names: Vec<&str> = part.iter().map(|(n, _)| n.as_str()).collect();
+        let fields: Vec<(&str, Value)> = names.iter().map(|n| (*n, one_of(&kinds))).collect();
+        let answer: Option<BTreeMap<String, String>> =
+            job.try_ask("calls", &facts, object(&fields), |_| Ok(()));
+        for name in names {
+            let word = answer.as_ref().and_then(|a| a.get(name));
+            let does = word.and_then(|w| Does::ALL.into_iter().find(|d| d.word() == w));
+            if let Some(does) = does {
+                guide.calls.push(Known {
+                    call: name.to_string(),
+                    does,
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1261,6 +1342,7 @@ mod tests {
                 paths: &paths,
                 outline: &outline,
                 read: &read,
+                catalogue: None,
             };
             let index = Index::new(&outline);
             /* A file without a class is code that can run by itself. */

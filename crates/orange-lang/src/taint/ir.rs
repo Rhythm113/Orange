@@ -37,9 +37,15 @@ pub enum Stmt {
         value: Expr,
         line: Line,
     },
+    /// The variable is a number from here on.
+    AssignNumber(String),
     /// `$x[] = value`, `$x .= value`, `$x->p = value`: adds to it.
     AssignAdd {
         target: String,
+        /// The part that is written: `p` of `$x->p`; `*` when unknown.
+        path: Vec<String>,
+        /// The part gets a new value; false for `.=`.
+        replace: bool,
         value: Expr,
         line: Line,
     },
@@ -133,6 +139,21 @@ pub enum Expr {
     },
     /// Any other combination: the taint of all parts, no text.
     Union(Vec<Expr>),
+    /// An array with its literal keys; `*` when a key is unknown.
+    Array(Vec<(String, Expr)>),
+    /// `(... = value)` inside another expression.
+    Let {
+        target: String,
+        path: Vec<String>,
+        value: Box<Expr>,
+        line: Line,
+    },
+    /// Parts looked at for a yes or no; the result carries no input. Two
+    /// parts of a comparison that meet the session and a record are a
+    /// check of who owns it (D56).
+    Test(Vec<Expr>),
+    /// A function without a name handed to a call; its body may run.
+    Closure(Vec<Stmt>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +161,15 @@ pub enum Callee {
     /// A function by name, lower case.
     Function(String),
     /// A method by name, lower case, with its receiver.
-    Method { name: String, receiver: Box<Expr> },
+    Method {
+        name: String,
+        receiver: Box<Expr>,
+        /// What it is called on, as written, without arguments:
+        /// `$this->db`, `Name` for `Name::f()`.
+        on: String,
+        /// The name as written.
+        written: String,
+    },
     /// A call Orange cannot name.
     Dynamic,
 }
@@ -154,6 +183,8 @@ pub enum Sanitizer {
     All,
     /// SQL string escaping: only inside quotes.
     SqlEscape,
+    /// Escaping that puts the quotes around the text itself.
+    SqlQuote,
     /// Shell argument quoting.
     Shell,
     /// File name only, no directories.
@@ -170,6 +201,7 @@ impl Sanitizer {
             Sanitizer::Html => "html_encode",
             Sanitizer::All => "numeric_or_allowlist",
             Sanitizer::SqlEscape => "sql_escape",
+            Sanitizer::SqlQuote => "sql_quote",
             Sanitizer::Shell => "shell_quote",
             Sanitizer::Path => "basename",
             Sanitizer::Url => "url_encode",
@@ -184,4 +216,12 @@ pub struct FunctionIr {
     pub name: String,
     pub params: Vec<String>,
     pub body: Vec<Stmt>,
+}
+
+/// The bodies of one file. The functions are those of its outline, of
+/// classes and without a name as well, each with the line it starts on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bodies {
+    pub top: Vec<Stmt>,
+    pub functions: Vec<(Line, FunctionIr)>,
 }

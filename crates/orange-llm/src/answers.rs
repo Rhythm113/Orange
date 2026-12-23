@@ -20,23 +20,61 @@ pub struct PageAnswer {
 
 /// A finding as the model reports it. Nothing in it is believed before the
 /// quoted line was compared with the file.
+///
+/// Models write the fields in this order. It is also the alphabet, so it holds
+/// when a JSON library sorts them. The verdict must stay behind the reasoning: asked
+/// first, a small model says "yes" and then explains why it is safe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelFinding {
     pub class: IssueClass,
+    pub code: String,
     pub file: String,
     pub line: u32,
-    pub code: String,
+    /// How the value gets there.
+    pub reason: String,
+    /// What makes it safe on the way, empty when nothing does.
+    pub safe_by: String,
     pub value: String,
-    pub sure: Sure,
-    pub why: String,
+    pub verdict: Verdict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Sure {
+pub enum Verdict {
     Yes,
     Maybe,
+    No,
+}
+
+/// The answer to the second look at one claim. The order matters as above.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecondLook {
+    pub happens: String,
+    pub made_safe_by: String,
+    pub real: Real,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Real {
+    Yes,
+    No,
+    Unsure,
+}
+
+pub fn second_look_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["happens", "made_safe_by", "real"],
+        "properties": {
+            "happens": { "type": "string" },
+            "made_safe_by": { "type": "string" },
+            "real": { "type": "string", "enum": ["yes", "no", "unsure"] }
+        }
+    })
 }
 
 /// The schema of `PageAnswer`. A test keeps both the same.
@@ -52,15 +90,16 @@ pub fn page_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["class", "file", "line", "code", "value", "sure", "why"],
+                    "required": ["class", "code", "file", "line", "reason", "safe_by", "value", "verdict"],
                     "properties": {
                         "class": { "type": "string", "enum": classes },
+                        "code": { "type": "string" },
                         "file": { "type": "string" },
                         "line": { "type": "integer" },
-                        "code": { "type": "string" },
+                        "reason": { "type": "string" },
+                        "safe_by": { "type": "string" },
                         "value": { "type": "string" },
-                        "sure": { "type": "string", "enum": ["yes", "maybe"] },
-                        "why": { "type": "string" }
+                        "verdict": { "type": "string", "enum": ["yes", "maybe", "no"] }
                     }
                 }
             }
@@ -88,9 +127,10 @@ mod tests {
             file: "a.php".into(),
             line: 1,
             code: "x".into(),
+            reason: "y".into(),
+            safe_by: String::new(),
             value: String::new(),
-            sure: Sure::Maybe,
-            why: "y".into(),
+            verdict: Verdict::Maybe,
         };
         let value = serde_json::to_value(&finding).expect("serializes");
         let schema = page_schema();
@@ -102,6 +142,8 @@ mod tests {
             .keys()
             .collect();
         assert_eq!(of_type, of_schema);
+        let place = |name: &str| of_schema.iter().position(|k| *k == name);
+        assert!(place("reason") < place("verdict") && place("safe_by") < place("verdict"));
         assert_eq!(
             item["required"].as_array().map(Vec::len),
             Some(of_type.len())

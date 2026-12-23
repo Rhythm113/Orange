@@ -40,6 +40,8 @@ pub struct Guide {
     /// The page for the address `/`.
     pub start: Option<String>,
     pub inputs: Vec<Input>,
+    /// What calls to the framework and to libraries do.
+    pub calls: Vec<Known>,
     /// Functions and classes that check a login or a role.
     pub checks: Vec<String>,
 }
@@ -89,6 +91,95 @@ impl From {
 
     pub fn parse(text: &str) -> Option<From> {
         Self::ALL.into_iter().find(|f| f.as_str() == text)
+    }
+}
+
+/// A call that leads out of the project, and what it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    /// Without arguments and without the calls in between:
+    /// `$this->db->where`, `DB::table()->where`.
+    pub call: String,
+    pub does: Does,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Does {
+    Query,
+    Picks,
+    Saves,
+    Template,
+    Prints,
+    RedirectStops,
+    Redirect,
+    Stops,
+    OpensFile,
+    WritesFile,
+    Runs,
+    SafeHtml,
+    SafeQuery,
+    WhoIsLoggedIn,
+}
+
+impl Does {
+    pub const ALL: [Does; 14] = [
+        Does::Query,
+        Does::Picks,
+        Does::Saves,
+        Does::Template,
+        Does::Prints,
+        Does::RedirectStops,
+        Does::Redirect,
+        Does::Stops,
+        Does::OpensFile,
+        Does::WritesFile,
+        Does::Runs,
+        Does::SafeHtml,
+        Does::SafeQuery,
+        Does::WhoIsLoggedIn,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Does::Query => "runs its text as a database query",
+            Does::Picks => "picks database records by these values",
+            Does::Saves => "saves or deletes database records",
+            Does::Template => "shows a template file",
+            Does::Prints => "writes this text to the page",
+            Does::RedirectStops => "sends the visitor to this address and ends the request",
+            Does::Redirect => "sends the visitor to this address and goes on",
+            Does::Stops => "ends the request",
+            Does::OpensFile => "opens a file with this name",
+            Does::WritesFile => "writes or deletes a file with this name",
+            Does::Runs => "runs this text as a command or as code",
+            Does::SafeHtml => "makes text safe for HTML",
+            Does::SafeQuery => "makes text safe for a database query",
+            Does::WhoIsLoggedIn => "gives back what the session keeps",
+        }
+    }
+
+    /// One word for the model's answers.
+    pub fn word(self) -> &'static str {
+        match self {
+            Does::Query => "query",
+            Does::Picks => "pick",
+            Does::Saves => "save",
+            Does::Template => "template",
+            Does::Prints => "print",
+            Does::RedirectStops => "redirect_and_end",
+            Does::Redirect => "redirect",
+            Does::Stops => "end",
+            Does::OpensFile => "open_file",
+            Does::WritesFile => "write_file",
+            Does::Runs => "run",
+            Does::SafeHtml => "safe_html",
+            Does::SafeQuery => "safe_query",
+            Does::WhoIsLoggedIn => "session",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Does> {
+        Self::ALL.into_iter().find(|d| d.as_str() == text)
     }
 }
 
@@ -206,6 +297,7 @@ const CATCH_ALL: &str = "function that gets every address of its class";
 const METHOD_ENDING: &str = "function names end in the HTTP method";
 const CHECKS: &str = "functions and classes that check a login or a role";
 const INPUTS: &str = "Values of the visitor";
+const CALLS: &str = "What calls do";
 const ABOUT: &str = "In words";
 const NONE: &str = "none";
 
@@ -267,6 +359,19 @@ impl Guide {
         }
         let _ = write!(
             out,
+            "\n## {CALLS}\n\n\
+             Orange follows the values of the visitor to these calls. A call that is not listed does none of this.\n\
+             What a call can do:\n\n"
+        );
+        for does in Does::ALL {
+            let _ = writeln!(out, "* {}", does.as_str());
+        }
+        out.push('\n');
+        for known in &self.calls {
+            let _ = writeln!(out, "- {}: {}", one_line(&known.call), known.does.as_str());
+        }
+        let _ = write!(
+            out,
             "\n## {ABOUT}\n\nThis text is given to the model with every question about a page.\n\n{}\n",
             self.about.replace("\n#", "\n #").trim()
         );
@@ -312,6 +417,22 @@ impl Guide {
                 guide.inputs.push(Input {
                     call: call.to_string(),
                     from,
+                });
+                continue;
+            }
+            if section == CALLS {
+                let (call, does) = line
+                    .rsplit_once(": ")
+                    .ok_or_else(|| error("write the call, a colon and what it does".into()))?;
+                let does = Does::parse(does.trim()).ok_or_else(|| {
+                    error(format!(
+                        "\"{}\" is not in the list of what a call can do",
+                        does.trim()
+                    ))
+                })?;
+                guide.calls.push(Known {
+                    call: call.trim().trim_matches('`').to_string(),
+                    does,
                 });
                 continue;
             }
@@ -460,6 +581,16 @@ mod tests {
                 },
             ],
             checks: vec!["Gate::login".into()],
+            calls: vec![
+                Known {
+                    call: "$this->db->where".into(),
+                    does: Does::Picks,
+                },
+                Known {
+                    call: "DB::table()->get".into(),
+                    does: Does::Query,
+                },
+            ],
         }
     }
 

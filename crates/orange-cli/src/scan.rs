@@ -26,10 +26,13 @@ use orange_core::emit::{self, EmitError};
 use orange_core::ir::{CodeModel, Diagnostic, Route, Severity, SourceFile};
 use orange_core::openapi::{OpenApi, OpenApiError};
 use orange_core::outline::Outline;
-use orange_core::plan::{DecidedBy, Generator, Plan, Run, RunMode};
+use orange_core::plan::{Confidence, DecidedBy, Generator, Origin, Plan, Run, RunMode};
+use orange_graph::bac::OTHER_ADDRESS;
+use orange_graph::opinion::{self, MadeSafe};
 use orange_lang::framework::{self, Detected};
 use orange_lang::{MAX_SOURCE_BYTES, Project, ProjectFile};
 use orange_llm::code::code_model;
+use orange_llm::follow::Language;
 use orange_llm::{discover, pagelist};
 
 use crate::modelpages::ModelPages;
@@ -89,6 +92,8 @@ pub struct Outcome {
     pub env_files: Vec<String>,
     /// Files with code in a language Orange cannot read, by language.
     pub other_code: BTreeMap<&'static str, usize>,
+    /// Values the engine followed to a dangerous call and found made safe.
+    pub made_safe: Vec<MadeSafe>,
     /// Pages that came from pages.yaml.
     pub found_by_model: usize,
     /// The frameworks found (D62), read by a pack or not.
@@ -170,6 +175,11 @@ pub fn sources(options: &Options, model_only: bool) -> Result<Sources, ScanError
         paths,
         outline,
     })
+}
+
+/// What the functions of the languages themselves do.
+pub fn catalogue() -> Option<&'static dyn orange_lang::taint::Catalogue> {
+    orange_lang::all_packs().iter().find_map(|p| p.catalogue())
 }
 
 /// The source without its comments (D82), or as it is when no pack reads
@@ -363,7 +373,18 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         }
         /* A page a pack has read itself is known better. */
         let known: BTreeSet<_> = routes.iter().map(|r| (r.method, r.path.clone())).collect();
-        let new: Vec<Route> = discover::routes(&checked, &found.guide, &found.outline)
+        let bodies = |path: &str| {
+            let source = fs::read(root.join(path)).ok()?;
+            packs
+                .iter()
+                .find(|p| !p.is_framework() && has_extension(path, p.extensions()))?
+                .bodies(&source)
+        };
+        let language = catalogue().map(|catalogue| Language {
+            catalogue,
+            bodies: &bodies,
+        });
+        let new: Vec<Route> = discover::routes(&checked, &found.guide, &found.outline, language)
             .into_iter()
             .filter(|r| !known.contains(&(r.method, r.path.clone())))
             .collect();
@@ -384,6 +405,7 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         packs_used.insert(discover::PACK.to_string());
         let offset = model.functions.len();
         model.functions.extend(own.functions);
+        model.includes.extend(own.includes);
         model.calls.extend(own.calls.into_iter().map(|mut c| {
             c.from += offset;
             c.to += offset;
@@ -408,7 +430,21 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
     for endpoint in &mut analysis.endpoints {
         if endpoint.pack == discover::PACK {
             endpoint.auth.decided_by = DecidedBy::Llm;
-            endpoint.candidates.clear();
+            endpoint.candidates.retain(|c| {
+                let by = |name: &str| c.confidence_reasons.iter().any(|r| r == name);
+                match &c.origin {
+                    Origin::Graph { rule } if rule.starts_with("BAC-") => {
+                        /* That a check goes on was read from the code. */
+                        rule == "BAC-1" || by(OTHER_ADDRESS)
+                    }
+                    _ => true,
+                }
+            });
+            for c in &mut endpoint.candidates {
+                if c.confidence_reasons.iter().any(|r| r == OTHER_ADDRESS) {
+                    c.confidence = Confidence::Low;
+                }
+            }
         }
     }
     let asked = options.pages.as_ref().and_then(|m| m.asked.clone());
@@ -445,6 +481,7 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         model,
         other_code: other_code(&paths),
         env_files: env_files(&paths),
+        made_safe: opinion::made_safe(&routes),
         found_by_model,
         frameworks: apps
             .iter()

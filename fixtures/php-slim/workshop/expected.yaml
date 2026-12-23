@@ -4,7 +4,8 @@
 # An app in a framework Orange has no code and no profile for. Every address
 # is in app/routes.php, with groups around groups and middleware on groups
 # and on single entries. Written by hand before Orange read this app for the
-# first time. Findings are not labelled yet (Phase 6).
+# first time. The pages for the findings were added in Phase 6, before
+# Orange looked for findings here.
 
 needs_model: true
 
@@ -66,7 +67,58 @@ endpoints:
 
   - {method: GET, path: "/files/{name}", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: path, type: string, required: true}]}
 
+  # Added for the findings (PLAN 8.14).
+  - {method: GET, path: "/hello", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: query, type: string, required: false}]}
+  - {method: GET, path: "/greet", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: query, type: string, required: false}]}
+  - {method: GET, path: "/leave", auth: {required: false, roles: [anonymous]}, params: [{name: to, in: query, type: string, required: false}]}
+  - {method: GET, path: "/language", auth: {required: false, roles: [anonymous]}, params: [{name: lang, in: query, type: string, required: false}]}
+  - {method: GET, path: "/basket", auth: {required: false, roles: [anonymous]}, params: [{name: basket, in: cookie, type: string, required: false}]}
+  - {method: POST, path: "/basket", auth: {required: false, roles: [anonymous]}, params: [{name: saved, in: form, type: string, required: false}]}
+  - {method: GET, path: "/basket/old", auth: {required: false, roles: [anonymous]}, params: [{name: basket_v1, in: cookie, type: string, required: false}]}
+  - {method: GET, path: "/orders/{id}/invoice", auth: {required: true, roles: [authenticated, manager, owner]}, params: [{name: id, in: path, type: integer, required: true}]}
+  - {method: POST, path: "/orders/{id}/cancel", auth: {required: true, roles: [authenticated, manager, owner]}, params: [{name: id, in: path, type: integer, required: true}]}
+  - {method: POST, path: "/staff/label", auth: {required: true, roles: [manager, owner]}, params: [{name: text, in: form, type: string, required: false}]}
+  - {method: POST, path: "/staff/ticket", auth: {required: true, roles: [manager, owner]}, params: [{name: text, in: form, type: string, required: false}]}
+  - {method: GET, path: "/staff/disk", auth: {required: true, roles: [manager, owner]}, params: [{name: folder, in: query, type: string, required: false}]}
+  - {method: GET, path: "/manuals", auth: {required: false, roles: [anonymous]}, params: [{name: part, in: query, type: string, required: false}]}
+  - {method: GET, path: "/drawings", auth: {required: false, roles: [anonymous]}, params: [{name: number, in: query, type: integer, required: false}]}
+  - {method: GET, path: "/search", auth: {required: false, roles: [anonymous]}, params: [{name: text, in: query, type: string, required: false}]}
+  - {method: GET, path: "/makers", auth: {required: false, roles: [anonymous]}, params: [{name: sort, in: query, type: string, required: false}]}
+  - {method: GET, path: "/stock", auth: {required: false, roles: [anonymous]}, params: [{name: sort, in: query, type: string, required: false}]}
+  - {method: GET, path: "/export/wages/{year}", auth: {required: false, roles: [anonymous]}, params: [{name: year, in: path, type: integer, required: true}]}
+
 not_endpoints:
   - {handler: "StaffController::debug", why: "its entry is commented out"}
   - {handler: "LoginGuard::process", why: middleware}
   - {handler: public/index.php, why: "the start file of the framework, not a page of its own"}
+
+vulns:
+  - {rule: SQLI-1, endpoint: "GET /search", param: text, why: "a query text built in a store class"}
+  - {rule: SQLI-1, endpoint: "GET /makers", param: sort, why: "a column name from the visitor"}
+  - {rule: XSS-1, endpoint: "GET /hello", param: name, why: "printed by the page"}
+  - {rule: RCE-1, endpoint: "POST /staff/label", param: text, why: "a command built in another class"}
+  - {rule: RCE-1, endpoint: "GET /staff/disk", param: folder, why: "a command built in the page"}
+  - {rule: PATH-1, endpoint: "GET /manuals", param: part, why: "the middle of a file name"}
+  - {rule: REDIR-1, endpoint: "GET /leave", param: to, why: "the whole address"}
+  - {rule: DESER-1, endpoint: "GET /basket", param: basket, why: "a cookie"}
+  - {rule: DESER-1, endpoint: "POST /basket", param: saved, why: "through another class"}
+  - {rule: IDOR-1, endpoint: "GET /orders/{id}", param: id, why: "read without the account"}
+  - {rule: IDOR-1, endpoint: "POST /orders/{id}/photo", param: id, why: "overwrites the photo of any order"}
+  - {rule: BAC-3, endpoint: "GET /export/wages/{year}", why: "the same function is behind a role elsewhere"}
+
+safe:
+  - {rule: SQLI-1, endpoint: "GET /orders", param: state, why: "bound"}
+  - {rule: SQLI-1, endpoint: "GET /stock", param: sort, why: "one of two words"}
+  - {rule: SQLI-1, endpoint: "GET /staff/people", param: name, why: "bound"}
+  - {rule: XSS-1, endpoint: "GET /greet", param: name, why: "encoded"}
+  - {rule: XSS-1, endpoint: "GET /search", param: text, why: "JSON with its content type"}
+  - {rule: RCE-1, endpoint: "POST /staff/ticket", param: text, why: "quoted for the shell"}
+  - {rule: PATH-1, endpoint: "GET /files/{name}", param: name, why: "the file name only"}
+  - {rule: PATH-1, endpoint: "GET /drawings", param: number, why: "a number"}
+  - {rule: REDIR-1, endpoint: "GET /language", param: lang, why: "stays on this site"}
+  - {rule: DESER-1, endpoint: "GET /basket/old", param: basket_v1, why: "JSON"}
+  - {rule: IDOR-1, endpoint: "GET /orders/{id}/invoice", param: id, why: "the account is compared after the query"}
+  - {rule: IDOR-1, endpoint: "POST /orders/{id}/cancel", param: id, why: "the account is in the query"}
+  - {rule: IDOR-1, endpoint: "DELETE /orders/{id}", param: id, why: "a manager may change every order"}
+  - {rule: BAC-3, endpoint: "GET /staff/wages/{year}", why: "the group asks for a role"}
+  - {rule: BAC-3, endpoint: "GET /health", why: "tells nothing"}

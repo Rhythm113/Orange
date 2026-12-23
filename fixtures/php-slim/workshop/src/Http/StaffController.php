@@ -9,10 +9,11 @@ namespace Workshop\Http;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Workshop\Store\Accounts;
+use Workshop\Store\Printer;
 
 final class StaffController
 {
-    public function __construct(private Accounts $accounts)
+    public function __construct(private Accounts $accounts, private Printer $printer)
     {
     }
 
@@ -34,6 +35,28 @@ final class StaffController
         $form = $request->getParsedBody();
         $this->accounts->setRole((int) $args['person'], (string) $form['role']);
         return $response->withStatus(204);
+    }
+
+    public function label(Request $request, Response $response): Response
+    {
+        $form = $request->getParsedBody();
+        $this->printer->label((string) $form['text']);
+        return $response->withStatus(204);
+    }
+
+    public function ticket(Request $request, Response $response): Response
+    {
+        $form = $request->getParsedBody();
+        $this->printer->ticket((string) $form['text']);
+        return $response->withStatus(204);
+    }
+
+    public function disk(Request $request, Response $response): Response
+    {
+        $folder = $request->getQueryParams()['folder'] ?? 'photos';
+        $lines = shell_exec('du -sh /srv/workshop/' . $folder);
+        $response->getBody()->write((string) $lines);
+        return $response->withHeader('Content-Type', 'text/plain');
     }
 
     public function debug(Request $request, Response $response): Response

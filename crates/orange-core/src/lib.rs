@@ -21,8 +21,9 @@ pub mod plan;
 /// Part 2 refuses a major version it does not know. 1.1 added
 /// `parameters[].values` and `run.web_root` (D20); 1.2 added guard
 /// `roles`, `scope` and the `api_key` kind (D43); 1.3 gave a source
-/// parameter `*` its meaning, any name (D50).
-pub const SCHEMA_VERSION: &str = "1.3";
+/// parameter `*` its meaning, any name (D50); 1.4 added the reason
+/// `not_settled` (D100).
+pub const SCHEMA_VERSION: &str = "1.4";
 
 /// Name written into `generator.name`.
 pub const GENERATOR_NAME: &str = "orange";

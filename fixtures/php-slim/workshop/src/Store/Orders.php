@@ -33,6 +33,11 @@ final class Orders
         return $found->fetch(\PDO::FETCH_ASSOC) ?: null;
     }
 
+    public function cancel(int $id, int $account): void
+    {
+        $this->db->prepare('UPDATE orders SET state = ? WHERE id = ? AND account = ?')->execute(['cancelled', $id, $account]);
+    }
+
     public function remove(int $id): void
     {
         $this->db->prepare('DELETE FROM orders WHERE id = ?')->execute([$id]);

@@ -75,7 +75,16 @@ fn end_of(node: Node<'_>) -> u32 {
     u32::try_from(node.end_position().row).map_or(u32::MAX, |r| r.saturating_add(1))
 }
 
-fn last_part(name: &str) -> String {
+/// The text of an object without spaces, as calls on it are written.
+pub(super) fn flat(text: &str) -> String {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    match text.char_indices().nth(MAX_WRITTEN) {
+        Some((at, _)) => text[..at].to_string(),
+        None => text,
+    }
+}
+
+pub(super) fn last_part(name: &str) -> String {
     name.rsplit('\\').next().unwrap_or(name).trim().to_string()
 }
 
@@ -164,17 +173,8 @@ impl Reader<'_> {
         self.children(node, f, top, class);
     }
 
-    /// The text of an object without spaces and arguments of its calls.
     fn flat(&self, node: Node<'_>) -> String {
-        let text: String = self
-            .text(node)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        match text.char_indices().nth(MAX_WRITTEN) {
-            Some((at, _)) => text[..at].to_string(),
-            None => text,
-        }
+        flat(self.text(node))
     }
 
     fn call(&self, node: Node<'_>, written: String, f: &mut Function) {

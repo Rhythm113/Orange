@@ -113,6 +113,7 @@ impl Catalogue for PhpCatalogue {
             "<include>" => Sink(SinkKind::FileInclude, SinkArg::Index(0)),
             "unserialize" => Sink(SinkKind::Deserialize, SinkArg::Index(0)),
             "header" => Header,
+            "extract" => Spread,
             "printf" | "vprintf" | "var_dump" => Output(SinkArg::From(0)),
             "print_r" => Output(SinkArg::Index(0)),
             /* Lookups (D56). */
@@ -129,12 +130,13 @@ impl Catalogue for PhpCatalogue {
 
     fn method(&self, name: &str) -> CallKind {
         match name {
-            "query" | "exec" | "prepare" | "multi_query" | "real_query" => {
+            /* Some take the bound values as well. */
+            "query" => CallKind::Query,
+            "exec" | "prepare" | "multi_query" | "real_query" => {
                 CallKind::Sink(SinkKind::Sql, SinkArg::Index(0))
             }
-            "quote" | "real_escape_string" | "escape_string" => {
-                CallKind::Sanitize(Sanitizer::SqlEscape, 0)
-            }
+            "real_escape_string" | "escape_string" => CallKind::Sanitize(Sanitizer::SqlEscape, 0),
+            "quote" => CallKind::Sanitize(Sanitizer::SqlQuote, 0),
             "execute" | "bind_param" | "bindparam" | "bindvalue" => {
                 CallKind::Lookup(SinkArg::From(0))
             }
@@ -142,6 +144,48 @@ impl Catalogue for PhpCatalogue {
              * receiver and arguments. */
             _ => CallKind::Propagate,
         }
+    }
+
+    /// Of the database classes, exceptions, dates and closures of PHP.
+    fn knows_method(&self, name: &str) -> bool {
+        self.method(name) != CallKind::Propagate
+            || matches!(
+                name,
+                "fetch"
+                    | "fetchall"
+                    | "fetchcolumn"
+                    | "fetchobject"
+                    | "fetch_assoc"
+                    | "fetch_array"
+                    | "fetch_all"
+                    | "fetch_object"
+                    | "fetch_row"
+                    | "rowcount"
+                    | "lastinsertid"
+                    | "setattribute"
+                    | "begintransaction"
+                    | "commit"
+                    | "rollback"
+                    | "getmessage"
+                    | "getcode"
+                    | "gettrace"
+                    | "gettraceasstring"
+                    | "getprevious"
+                    | "gettimestamp"
+                    | "bindto"
+            )
+    }
+
+    fn keeps_keys(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "array_merge"
+                | "array_merge_recursive"
+                | "array_replace"
+                | "array_filter"
+                | "array_map"
+                | "array_reverse"
+        )
     }
 }
 

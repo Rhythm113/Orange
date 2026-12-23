@@ -77,6 +77,8 @@ pub struct Flow {
     pub lookup: bool,
     /// A session value reaches the same call (D56).
     pub owner_filter: bool,
+    /// What the sink does is known from guide.md only.
+    pub guided: bool,
 }
 
 /// One guard as seen from one route.

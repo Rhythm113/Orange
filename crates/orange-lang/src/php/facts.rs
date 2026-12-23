@@ -28,6 +28,8 @@ pub(crate) use fw::{Address, ClassDef, FwCx, NameCond, Setting, Value, class_hea
 use orange_core::plan::{HttpMethod, SinkKind};
 use tree_sitter::Node;
 
+use crate::taint::ir::{Bodies, FunctionIr};
+
 /// Where a request value comes from, before it is mapped to a parameter
 /// location for one method (D25).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -392,6 +394,49 @@ pub(crate) fn lower(
         classes,
         settings,
         loads: std::mem::take(&mut lower.loads),
+    }
+}
+
+/// The bodies of a file for the taint engine, without any framework.
+pub fn bodies(source: &[u8], root: Node<'_>) -> Bodies {
+    let lower = Lower {
+        src: source,
+        path: "",
+        dir: "",
+        next_dispatch: 0,
+        fw: None,
+        class: None,
+        loads: Vec::new(),
+        leaves: Vec::new(),
+        may_leave: false,
+    };
+    let mut functions = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if matches!(
+            node.kind(),
+            "function_definition" | "method_declaration" | "anonymous_function" | "arrow_function"
+        ) {
+            functions.push((
+                line_of(node),
+                FunctionIr {
+                    name: node
+                        .child_by_field_name("name")
+                        .map_or(orange_core::outline::CLOSURE, |n| lower.text(n))
+                        .to_string(),
+                    params: lower.param_names(node),
+                    body: lower.function_with_types(node),
+                },
+            ));
+        }
+        let mut cursor = node.walk();
+        let mut children: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    Bodies {
+        top: lower.lower_body(root),
+        functions,
     }
 }
 

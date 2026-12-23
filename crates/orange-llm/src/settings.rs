@@ -53,6 +53,8 @@ pub enum Effort {
     High,
 }
 
+const DEFAULT_PAGES: usize = 200;
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -62,6 +64,7 @@ struct File {
     local_only: bool,
     token_budget: u64,
     max_page_tokens: u64,
+    max_pages: Option<u32>,
     max_answer_tokens: u32,
     expected_answer_tokens: u64,
     effort: Effort,
@@ -126,6 +129,8 @@ pub struct Settings {
     pub local_only: bool,
     pub token_budget: u64,
     pub max_page_tokens: u64,
+    /// Page functions the model reads in one run.
+    pub max_pages: usize,
     pub max_answer_tokens: u32,
     pub expected_answer_tokens: u64,
     pub effort: Effort,
@@ -184,6 +189,8 @@ impl Settings {
             local_only: file.local_only,
             token_budget: file.token_budget,
             max_page_tokens: file.max_page_tokens,
+            /* A copy from before Phase 6 does not have it. */
+            max_pages: file.max_pages.map_or(DEFAULT_PAGES, |n| n as usize),
             max_answer_tokens: file.max_answer_tokens,
             expected_answer_tokens: file.expected_answer_tokens,
             effort: file.effort,

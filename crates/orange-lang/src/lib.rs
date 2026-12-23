@@ -126,6 +126,17 @@ pub trait LanguagePack: Send + Sync {
         None
     }
 
+    /// The code of one file for the taint engine: its functions are those
+    /// of its outline.
+    fn bodies(&self, _source: &[u8]) -> Option<taint::ir::Bodies> {
+        None
+    }
+
+    /// What the functions and methods of the language itself do.
+    fn catalogue(&self) -> Option<&'static dyn taint::Catalogue> {
+        None
+    }
+
     /// The source with its comments blanked and its lines kept (D82).
     fn without_comments(&self, _source: &[u8]) -> Option<Vec<u8>> {
         None

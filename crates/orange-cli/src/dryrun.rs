@@ -69,10 +69,12 @@ pub fn run(options: &Options, outcome: &Outcome, wish: &Wish) -> Result<String, 
     };
     let Setup { settings, redactor } = setup;
     let prompt = modelpages::prompt(out, prompts::ANALYSE)?;
-    let read = |path: &str| modelpages::read(&options.root, path, false);
+    /* As the questions are sent: without the comments of the code. */
+    let read = |path: &str| modelpages::read(&options.root, path, true);
     let built = page_questions(
         &outcome.plan,
         &outcome.model,
+        &crate::judging::before(options),
         &read,
         &prompt,
         &settings,
@@ -243,7 +245,7 @@ fn summary(
     let _ = write!(
         t,
         "\n  read what would be sent:   {}\n  change the instructions:   {}\n  change model and budget:   {}\n\n  \
-         Orange does not send these questions yet; that is the next step of its development.",
+         To send them: run again with --ask-model and without --dry-run.",
         out.join(FOLDER).display(),
         out.join("prompts").display(),
         out.join(settings::FILE_NAME).display()

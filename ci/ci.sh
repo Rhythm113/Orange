@@ -49,6 +49,10 @@ stage_test() { cargo test --workspace --locked; }
 
 stage_eval() {
   cargo run -q --locked -p orange-cli -- eval fixtures --baseline eval/baseline.json 2>&1 | grep -vE '^note: '
+  [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+  # Apps in classes, with the guide and the page list a local model wrote once.
+  # No model is asked, so this measures the engine alone.
+  cargo run -q --locked -p orange-cli -- eval fixtures --lists eval/lists --baseline eval/baseline-lists.json 2>&1 | grep -vE '^note: '
   return "${PIPESTATUS[0]}"
 }
 

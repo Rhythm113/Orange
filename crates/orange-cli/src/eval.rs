@@ -16,9 +16,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use orange_core::plan::{AuthRequired, Plan};
+use orange_core::plan::{AuthRequired, Plan, Status};
 use serde::{Deserialize, Serialize};
 
+use crate::judging;
 use crate::modelpages::{self, PagesError, Wish};
 use crate::scan::{self, Options, ScanError};
 
@@ -146,11 +147,12 @@ pub fn run(dir: &Path, model: Option<&(Wish, PathBuf)>) -> Result<Report, EvalEr
             name
         };
         let model = model.map(|(wish, out)| (wish, out.join(name.replace('/', "-"))));
-        match score_app(&app, model)? {
-            Some(score) => {
-                report.apps.insert(name, score);
-            }
-            None => eprintln!("note: {name} is not scored: it needs --ask-model"),
+        let scores = score_app(&app, model)?;
+        if scores.is_empty() {
+            eprintln!("note: {name} is not scored: it needs --ask-model or --lists");
+        }
+        for (by, score) in scores {
+            report.apps.insert(format!("{name}{by}"), score);
         }
     }
     Ok(report)
@@ -176,19 +178,25 @@ fn find_apps(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn score_app(app: &Path, model: Option<(&Wish, PathBuf)>) -> Result<Option<AppScore>, EvalError> {
+/// One score, or three with a model: by who found the problems. None when
+/// the app needs a model and there is none.
+fn score_app(
+    app: &Path,
+    model: Option<(&Wish, PathBuf)>,
+) -> Result<Vec<(String, AppScore)>, EvalError> {
     let path = app.join("expected.yaml");
     let text = fs::read_to_string(&path).map_err(|e| EvalError::Read {
         path: path.clone(),
         message: e.to_string(),
     })?;
-    let mut expected: Expected = serde_saphyr::from_str(&text).map_err(|e| EvalError::Read {
+    let expected: Expected = serde_saphyr::from_str(&text).map_err(|e| EvalError::Read {
         path: path.clone(),
         message: e.to_string(),
     })?;
     if expected.needs_model && model.is_none() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
+    let wish = model.as_ref().map(|(wish, _)| *wish);
     let mut options = Options {
         root: app.to_path_buf(),
         out: PathBuf::from("orange-out"),
@@ -202,12 +210,35 @@ fn score_app(app: &Path, model: Option<(&Wish, PathBuf)>) -> Result<Option<AppSc
         options.out = out;
         options.pages =
             modelpages::prepare(&options, wish).map_err(|e| EvalError::Pages(Box::new(e)))?;
-        /* Findings on such pages come in a later phase. */
-        expected.vulns.clear();
-        expected.safe.clear();
+        if options.pages.is_none() {
+            return Ok(Vec::new());
+        }
     }
     let outcome = scan::analyse(&options)?;
-    Ok(Some(score(&outcome.plan, &expected)))
+    let mut out = vec![(String::new(), score(&outcome.plan, &expected))];
+    if let Some(wish) = wish.filter(|w| w.ask) {
+        let reading = judging::read_pages(&options, wish, &outcome)
+            .map_err(|e| EvalError::Pages(Box::new(e)))?;
+        let mut both = outcome.plan.clone();
+        let mut alone = outcome.plan;
+        for endpoint in &mut alone.endpoints {
+            endpoint.candidates.clear();
+        }
+        judging::apply(&mut both, &reading, &outcome.made_safe);
+        judging::apply(&mut alone, &reading, &[]);
+        out[0].0 = " (engine alone)".to_string();
+        let mut both = score(&both, &expected);
+        both.problems.push(format!(
+            "the model read {} page functions, not {}; it took {} claims back; {} named a line that is not there",
+            reading.judged.read.len(),
+            reading.judged.not_read.len(),
+            reading.judged.taken_back,
+            reading.judged.dropped
+        ));
+        out.push((" (engine and model)".to_string(), both));
+        out.push((" (model alone)".to_string(), score(&alone, &expected)));
+    }
+    Ok(out)
 }
 
 type Key = (String, String, Option<String>);
@@ -235,9 +266,21 @@ fn score(plan: &Plan, expected: &Expected) -> AppScore {
     for endpoint in &plan.endpoints {
         let ep = format!("{} {}", endpoint.method.as_str(), endpoint.path);
         for candidate in &endpoint.candidates {
+            /* The report does not show it, so it is not a hit. */
+            if candidate.status == Status::Dismissed {
+                continue;
+            }
             let rule = match &candidate.origin {
-                orange_core::plan::Origin::Graph { rule }
-                | orange_core::plan::Origin::Llm { rule, .. } => rule.clone(),
+                orange_core::plan::Origin::Graph { rule } => rule.clone(),
+                /* A model does not know the rules for access by number. */
+                orange_core::plan::Origin::Llm { rule, .. } => expected
+                    .vulns
+                    .iter()
+                    .chain(&expected.safe)
+                    .filter(|c| c.endpoint == ep && rule_class(&c.rule) == candidate.class.as_str())
+                    .map(|c| c.rule.clone())
+                    .next()
+                    .unwrap_or_else(|| rule.clone()),
             };
             let key = (
                 rule,

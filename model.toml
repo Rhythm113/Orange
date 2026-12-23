@@ -18,6 +18,9 @@ token_budget = 300000
 # A page with more code than this is shown without its deepest functions, and
 # the question names what was left out.
 max_page_tokens = 12000
+# How many pages the model reads, those with the highest risk first. The report
+# names the others.
+max_pages = 200
 # The longest answer, with the thinking of the model.
 max_answer_tokens = 16000
 # Only for the price estimate: what one answer usually takes.

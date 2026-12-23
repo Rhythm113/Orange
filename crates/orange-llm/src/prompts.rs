@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 /// A prompt Orange ships with: file name and text.
 pub const ANALYSE: (&str, &str) = ("analyse.md", include_str!("../../../prompts/analyse.md"));
 
+/// The second look at one claim, with a part per kind of problem.
+pub const CHECK: (&str, &str) = ("check.md", include_str!("../../../prompts/check.md"));
 pub const LEARN: (&str, &str) = ("learn.md", include_str!("../../../prompts/learn.md"));
 pub const PAGES: (&str, &str) = ("pages.md", include_str!("../../../prompts/pages.md"));
 
@@ -76,6 +78,14 @@ mod tests {
         let (first, own) = prompt.part("two");
         assert_eq!((first.text.as_str(), own), ("Rules.", "Second."));
         assert_eq!(prompt.part("three").1, "");
+    }
+
+    #[test]
+    fn every_kind_of_problem_has_its_second_look() {
+        let prompt = Prompt::from_file(CHECK.1);
+        for class in orange_core::plan::IssueClass::ALL {
+            assert!(!prompt.part(class.as_str()).1.is_empty(), "{class:?}");
+        }
     }
 
     #[test]

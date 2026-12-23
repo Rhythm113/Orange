@@ -11,6 +11,7 @@
  */
 
 pub mod engine;
+pub mod flows;
 pub mod ir;
 
-pub use engine::{CallKind, Catalogue, Engine, FlowHit, Program, SinkArg};
+pub use engine::{CallKind, Caller, Catalogue, Engine, FlowHit, Program, SinkArg};

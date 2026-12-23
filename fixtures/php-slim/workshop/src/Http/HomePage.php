@@ -17,4 +17,30 @@ final class HomePage
         $response->getBody()->write($lang === 'de' ? 'Werkstatt' : 'Workshop');
         return $response;
     }
+
+    public function hello(Request $request, Response $response): Response
+    {
+        $name = $request->getQueryParams()['name'] ?? 'you';
+        $response->getBody()->write('<h1>Hello ' . $name . '</h1>');
+        return $response;
+    }
+
+    public function greet(Request $request, Response $response): Response
+    {
+        $name = $request->getQueryParams()['name'] ?? 'you';
+        $response->getBody()->write('<h1>Hello ' . htmlspecialchars($name) . '</h1>');
+        return $response;
+    }
+
+    public function leave(Request $request, Response $response): Response
+    {
+        $to = $request->getQueryParams()['to'] ?? '/';
+        return $response->withHeader('Location', $to)->withStatus(302);
+    }
+
+    public function language(Request $request, Response $response): Response
+    {
+        $lang = $request->getQueryParams()['lang'] ?? 'en';
+        return $response->withHeader('Location', '/?lang=' . urlencode($lang))->withStatus(302);
+    }
 }

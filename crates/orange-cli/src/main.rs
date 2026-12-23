@@ -13,6 +13,7 @@ mod audit;
 mod dryrun;
 mod eval;
 mod githead;
+mod judging;
 mod modelpages;
 mod scan;
 mod userfiles;
@@ -161,6 +162,10 @@ enum Command {
         /// Folder for guide.md, pages.yaml and the answers of the model
         #[arg(long, default_value = "orange-out/eval")]
         out: PathBuf,
+        /// Score with the guide.md and pages.yaml that are in this folder,
+        /// one folder per app; no model is asked
+        #[arg(long, value_name = "FOLDER", conflicts_with = "ask_model")]
+        lists: Option<PathBuf>,
     },
     /// Print the JSON Schema of orange-plan.yaml
     Schema {
@@ -220,7 +225,7 @@ fn main() -> ExitCode {
                 Ok(pages) => pages,
                 Err(error) => return pages_failed(&error),
             };
-            match audit::run(&options) {
+            match audit::run(&options, &wish) {
                 Ok(done) => {
                     eprintln!("{}", done.summary);
                     eprintln!("  report: {}", done.report.display());
@@ -238,14 +243,7 @@ fn main() -> ExitCode {
                     }
                     ExitCode::SUCCESS
                 }
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    ExitCode::from(if error.is_usage() {
-                        EXIT_USAGE
-                    } else {
-                        EXIT_INTERNAL
-                    })
-                }
+                Err(error) => pages_failed(&error),
             }
         }
         Command::CheckModel { settings, model } => match dryrun::check_model(settings, &model) {
@@ -363,6 +361,7 @@ fn main() -> ExitCode {
             ask_model,
             settings,
             out,
+            lists,
         } => {
             let settings = match settings.map(std::fs::read_to_string).transpose() {
                 Ok(settings) => settings,
@@ -380,6 +379,13 @@ fn main() -> ExitCode {
                     ..Wish::default()
                 };
                 (wish, out)
+            });
+            let model = model.or_else(|| {
+                let wish = Wish {
+                    model_only: true,
+                    ..Wish::default()
+                };
+                lists.map(|lists| (wish, lists))
             });
             let report = match eval::run(&dir, model.as_ref()) {
                 Ok(report) => report,

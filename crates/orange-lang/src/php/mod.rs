@@ -253,6 +253,15 @@ impl LanguagePack for PhpPlain {
         Some(outline::outline(path, source, parsed.tree.root_node()))
     }
 
+    fn bodies(&self, source: &[u8]) -> Option<crate::taint::ir::Bodies> {
+        let parsed = self.parse(source).ok()?;
+        Some(facts::bodies(source, parsed.tree.root_node()))
+    }
+
+    fn catalogue(&self) -> Option<&'static dyn crate::taint::Catalogue> {
+        Some(&catalogue::PhpCatalogue)
+    }
+
     fn without_comments(&self, source: &[u8]) -> Option<Vec<u8>> {
         let parsed = self.parse(source).ok()?;
         Some(outline::without_comments(source, parsed.tree.root_node()))
@@ -932,8 +941,9 @@ mod tests {
             flows(g, "<?php\nheader('Location: ' . $_GET['u']);\n"),
             one(SinkKind::Redirect, "u", "url", false)
         );
-        assert!(
-            flows(g, "<?php\nheader('Location: /page?u=' . $_GET['u']);\n").is_empty(),
+        assert_eq!(
+            flows(g, "<?php\nheader('Location: /page?u=' . $_GET['u']);\n"),
+            one(SinkKind::Redirect, "u", "url", true),
             "a fixed path is not an open redirect"
         );
         /* CTX: the encoding does not fit an href; it fits a value attribute. */

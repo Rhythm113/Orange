@@ -932,14 +932,23 @@
       "type": "string"
     },
     "UnresolvedReason": {
-      "enum": [
-        "no_llm",
-        "budget",
-        "invalid_output",
-        "refusal",
-        "provider_error"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "no_llm",
+            "budget",
+            "invalid_output",
+            "refusal",
+            "provider_error"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "not_settled",
+          "description": "A model read the page and did not settle the question. Since 1.4.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -1824,6 +1824,7 @@ dependencies = [
  "aws-config",
  "aws-sdk-bedrockruntime",
  "orange-core",
+ "orange-lang",
  "regex",
  "reqwest",
  "serde",

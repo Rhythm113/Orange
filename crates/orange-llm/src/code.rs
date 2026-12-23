@@ -10,8 +10,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use orange_core::ir::{CallEdge, CodeModel, FunctionInfo};
+use orange_core::ir::{CallEdge, CodeModel, FunctionInfo, IncludeEdge};
 use orange_core::outline::{CLOSURE, Call, Outline, TOP_LEVEL};
+use orange_lang::taint::Catalogue;
 
 use crate::guide::one_line;
 
@@ -25,6 +26,8 @@ pub struct Project<'a> {
     pub outline: &'a Outline,
     /// The text of a file, secrets not yet taken out.
     pub read: &'a dyn Fn(&str) -> Option<String>,
+    /// What the functions of the language itself do.
+    pub catalogue: Option<&'a dyn Catalogue>,
 }
 
 impl std::fmt::Debug for Project<'_> {
@@ -47,6 +50,8 @@ pub(crate) struct Index<'a> {
     /// What functions are called on that the project does not have: an
     /// object of the framework or of a library, such as the database.
     outside: HashSet<&'a str>,
+    /// Files that define a class.
+    with_class: HashSet<&'a str>,
 }
 
 /// Small letters, no underscores: `user_model`, `UserModel`, `userModel`.
@@ -113,6 +118,7 @@ impl<'a> Index<'a> {
         let mut index = Self {
             outline,
             outside,
+            with_class: outline.classes.iter().map(|c| c.file.as_str()).collect(),
             methods,
             of_class,
             by_name,
@@ -226,20 +232,33 @@ impl<'a> Index<'a> {
 
     /// The project function a call means; None when it is not clear.
     pub fn callee(&self, from: usize, class: Option<usize>, call: &Call) -> Option<usize> {
+        self.resolve(from, class, called_on(call), &call.name)
+            .map(|(f, _)| f)
+    }
+
+    /// The function `name` called on `on`, and the class of the object it
+    /// works on. `class` is the class of `$this` where that is known.
+    pub fn resolve(
+        &self,
+        from: usize,
+        class: Option<usize>,
+        on: &str,
+        name: &str,
+    ) -> Option<(usize, Option<usize>)> {
         let owner = class.or(self.outline.functions[from].class);
-        let on = called_on(call);
         match on {
             "" => self
                 .by_name
-                .get(&call.name.to_lowercase())?
+                .get(&name.to_lowercase())?
                 .iter()
                 .copied()
-                .find(|&i| self.outline.functions[i].class.is_none()),
-            "$this" | "self" | "static" => self.method(owner?, &call.name),
+                .find(|&i| self.outline.functions[i].class.is_none())
+                .map(|i| (i, None)),
+            "$this" | "self" | "static" => Some((self.method(owner?, name)?, owner)),
             "parent" => {
                 let own = self.outline.functions[from].class?;
                 let parent = *self.lines[own].get(1)?;
-                self.method(parent, &call.name)
+                Some((self.method(parent, name)?, owner))
             }
             _ => {
                 let last = on.rsplit(['>', ':']).next().unwrap_or(on);
@@ -257,19 +276,88 @@ impl<'a> Index<'a> {
                 declared
                     .and_then(|name| self.class(name))
                     .or_else(|| self.class(last))
-                    .and_then(|c| self.method(c, &call.name))
+                    .and_then(|c| Some((self.method(c, name)?, Some(c))))
                     .or_else(|| {
                         /* The result of another call can be anything. */
                         let unknown = on.ends_with(')') || self.outside.contains(on);
-                        self.only(&call.name).filter(|_| !unknown)
+                        let f = self.only(name).filter(|_| !unknown)?;
+                        Some((f, self.outline.functions[f].class))
                     })
             }
         }
     }
 
+    /// One name for a call that leads out of the project, wherever it is
+    /// written: `$this->db->where('a', 1)->get()` is `$this->db->get`.
+    pub fn call_key(&self, from: usize, on: &str, name: &str) -> String {
+        let on = on.replace("?->", "->");
+        let (first, chained) = match on.split_once('(') {
+            Some((first, _)) => (first.to_string(), true),
+            None => (on, false),
+        };
+        if first.is_empty() {
+            /* `(new Answer())->send`, or a function without an object. */
+            return if chained {
+                format!("->{name}")
+            } else {
+                name.to_string()
+            };
+        }
+        if !first.starts_with('$') {
+            if chained {
+                /* `DB::table('x')->where`, `view('x')->with` */
+                return format!("{first}()->{name}");
+            }
+            /* A class of the project stands for what it is built on. */
+            let outside = self.class(&first).and_then(|c| self.outside_parent(c));
+            return format!("{}::{name}", outside.unwrap_or(&first));
+        }
+        let root = match first.rsplit_once("->") {
+            Some((root, _)) if chained => root,
+            _ => first.as_str(),
+        };
+        let variable = root
+            .split("->")
+            .next()
+            .unwrap_or(root)
+            .trim_start_matches('$');
+        let args = &self.outline.functions[from].args;
+        /* The name of a local variable says nothing. */
+        if variable == "this" || args.iter().any(|a| a.name == variable) {
+            format!("{root}->{name}")
+        } else {
+            format!("->{name}")
+        }
+    }
+
+    /// The name of an outside call in the outline.
+    pub fn key_of(&self, from: usize, call: &Call) -> String {
+        self.call_key(from, called_on(call), &call.name)
+    }
+
+    /// The template a text names. A file with a class is none.
+    pub fn template_named(&self, text: &str) -> Option<usize> {
+        self.file_where(text, |p| !self.with_class.contains(p))
+    }
+
+    /// Functions outside classes with this name.
+    pub fn plain_functions(&self, name: &str) -> Vec<usize> {
+        self.by_name
+            .get(&name.to_lowercase())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| self.outline.functions[i].class.is_none())
+            .collect()
+    }
+
     /// Files a text names: `users/show` is `views/users/show.php`. Only
     /// when there is exactly one.
     pub fn file_named(&self, text: &str) -> Option<usize> {
+        self.file_where(text, |_| true)
+    }
+
+    fn file_where(&self, text: &str, fits: impl Fn(&str) -> bool) -> Option<usize> {
         let text = text.trim_matches('/');
         if text.contains(char::is_whitespace) {
             return None;
@@ -283,7 +371,7 @@ impl<'a> Index<'a> {
             .stems
             .get(&stem(text).to_lowercase())?
             .iter()
-            .filter(|p| without(p).ends_with(&end));
+            .filter(|p| fits(p) && without(p).ends_with(&end));
         match (found.next(), found.next()) {
             (Some(one), None) => self.top.get(one).copied(),
             _ => None,
@@ -350,6 +438,28 @@ pub(crate) fn piece(title: &str, code: &str) -> String {
     format!("--- {}\n{code}", one_line(title))
 }
 
+/// The constructors that run before the functions of a class, for the code
+/// shown to a model.
+pub fn before(outline: &Outline) -> crate::pages::Before {
+    let index = Index::new(outline);
+    let mut out = crate::pages::Before::new();
+    for f in outline.functions.iter() {
+        let Some(class) = f.class else { continue };
+        let first: Vec<(String, u32)> = index
+            .line_of(class)
+            .iter()
+            .flat_map(|&c| index.functions_in(c))
+            .map(|&i| &outline.functions[i])
+            .filter(|c| c.name.eq_ignore_ascii_case("__construct") && c.line != f.line)
+            .map(|c| (c.file.clone(), c.line))
+            .collect();
+        if !first.is_empty() {
+            out.insert((f.file.clone(), f.line), first);
+        }
+    }
+    out
+}
+
 /// Functions and calls for the plan's code graph, as far as a call is
 /// clear. Files in `skip` are described by a pack already.
 pub fn code_model(outline: &Outline, skip: &BTreeSet<&str>) -> CodeModel {
@@ -379,6 +489,23 @@ pub fn code_model(outline: &Outline, skip: &BTreeSet<&str>) -> CodeModel {
                 });
             }
         }
+    }
+    /* A template is loaded where its name is. */
+    for (i, f) in outline.functions.iter().enumerate() {
+        if !place.contains_key(&i) {
+            continue;
+        }
+        let named: BTreeSet<usize> = f
+            .texts
+            .iter()
+            .filter_map(|t| index.template_named(t))
+            .filter(|t| *t != i)
+            .collect();
+        out.includes.extend(named.into_iter().map(|t| IncludeEdge {
+            from_file: f.file.clone(),
+            line: f.line,
+            to_file: Some(outline.functions[t].file.clone()),
+        }));
     }
     out.calls.sort();
     out.calls.dedup();

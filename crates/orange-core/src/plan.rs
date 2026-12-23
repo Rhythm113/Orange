@@ -393,6 +393,8 @@ pub enum UnresolvedReason {
     InvalidOutput,
     Refusal,
     ProviderError,
+    /// A model read the page and did not settle the question. Since 1.4.
+    NotSettled,
 }
 
 #[derive(
