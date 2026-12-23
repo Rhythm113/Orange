@@ -120,7 +120,7 @@ impl Claude {
             Effort::High => EffortLevel::High,
         });
         if self.strict {
-            output = output.format(JsonOutputFormat::new(request.schema.clone()));
+            output = output.format(JsonOutputFormat::new(request.schema_without_limits()));
         }
         /* The prompt is the same for every page, so the service may keep it. */
         let system = TextBlockParam::new(request.prompt.text.as_str())

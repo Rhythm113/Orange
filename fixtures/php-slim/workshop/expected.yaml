@@ -1,0 +1,72 @@
+# Orange fixture php-slim/workshop - ground truth (PLAN 8.13)
+# Author: Rhythm113
+#
+# An app in a framework Orange has no code and no profile for. Every address
+# is in app/routes.php, with groups around groups and middleware on groups
+# and on single entries. Written by hand before Orange read this app for the
+# first time. Findings are not labelled yet (Phase 6).
+
+needs_model: true
+
+endpoints:
+  - {method: GET, path: /, auth: {required: false, roles: [anonymous]}, params: [{name: lang, in: cookie, type: string, required: false}]}
+
+  - {method: GET, path: /login, auth: {required: false, roles: [anonymous]}, params: []}
+  - method: POST
+    path: /login
+    auth: {required: false, roles: [anonymous]}
+    params:
+      - {name: email, in: form, type: string, required: true}
+      - {name: password, in: form, type: string, required: true}
+  - {method: GET, path: /logout, auth: {required: false, roles: [anonymous]}, params: []}
+  - {method: GET, path: /health, auth: {required: false, roles: [anonymous]}, params: []}
+
+  # The login guard is on the group.
+  - method: GET
+    path: /orders
+    auth: {required: true, roles: [authenticated, manager, owner]}
+    params:
+      - {name: state, in: query, type: string, required: false}
+      - {name: page, in: query, type: integer, required: false}
+  - method: POST
+    path: /orders
+    auth: {required: true, roles: [authenticated, manager, owner]}
+    params:
+      - {name: device, in: form, type: string, required: false}
+      - {name: fault, in: form, type: string, required: false}
+  - {method: GET, path: "/orders/{id}", auth: {required: true, roles: [authenticated, manager, owner]}, params: [{name: id, in: path, type: integer, required: true}]}
+  - method: POST
+    path: "/orders/{id}/photo"
+    auth: {required: true, roles: [authenticated, manager, owner]}
+    params:
+      - {name: id, in: path, type: integer, required: true}
+      - {name: photo, in: file, type: string, required: false}
+  # A second guard on the entry itself.
+  - {method: DELETE, path: "/orders/{id}", auth: {required: true, roles: [manager]}, params: [{name: id, in: path, type: integer, required: true}]}
+
+  # The role guard is on the outer group, also for the group inside it.
+  - {method: GET, path: "/staff/wages/{year}", auth: {required: true, roles: [manager, owner]}, params: [{name: year, in: path, type: integer, required: true}]}
+  - {method: GET, path: /staff/people, auth: {required: true, roles: [manager, owner]}, params: [{name: name, in: query, type: string, required: false}]}
+  - method: PATCH
+    path: "/staff/people/{person}"
+    auth: {required: true, roles: [manager, owner]}
+    params:
+      - {name: person, in: path, type: integer, required: true}
+      - {name: role, in: form, type: string, required: true}
+
+  # A key in a header.
+  - {method: GET, path: /api/v1/parts, auth: {required: true, roles: ["api_key:X-Workshop-Key"]}, params: [{name: maker, in: query, type: string, required: false}]}
+  - method: PUT
+    path: "/api/v1/parts/{sku}"
+    auth: {required: true, roles: ["api_key:X-Workshop-Key"]}
+    params:
+      - {name: sku, in: path, type: string, required: true}
+      - {name: stock, in: form, type: integer, required: true}
+      - {name: price, in: form, type: string, required: true}
+
+  - {method: GET, path: "/files/{name}", auth: {required: false, roles: [anonymous]}, params: [{name: name, in: path, type: string, required: true}]}
+
+not_endpoints:
+  - {handler: "StaffController::debug", why: "its entry is commented out"}
+  - {handler: "LoginGuard::process", why: middleware}
+  - {handler: public/index.php, why: "the start file of the framework, not a page of its own"}

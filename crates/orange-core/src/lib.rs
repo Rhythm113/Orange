@@ -14,6 +14,7 @@ pub mod evidence;
 pub mod ids;
 pub mod ir;
 pub mod openapi;
+pub mod outline;
 pub mod plan;
 
 /// Version of the `orange-plan.yaml` schema this build writes (PLAN 6.2).

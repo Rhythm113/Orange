@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use orange_core::plan::{AuthRequired, Plan};
 use serde::{Deserialize, Serialize};
 
+use crate::modelpages::{self, PagesError, Wish};
 use crate::scan::{self, Options, ScanError};
 
 /// A precision drop larger than this fails the gate (PLAN 11).
@@ -30,6 +31,8 @@ const MAX_DEPTH: usize = 4;
 pub enum EvalError {
     #[error(transparent)]
     Scan(#[from] ScanError),
+    #[error(transparent)]
+    Pages(Box<PagesError>),
     #[error("cannot read {path}: {message}")]
     Read { path: PathBuf, message: String },
     #[error("no fixture app with an expected.yaml under {0}")]
@@ -40,6 +43,7 @@ impl EvalError {
     pub fn is_usage(&self) -> bool {
         match self {
             EvalError::Scan(e) => e.is_usage(),
+            EvalError::Pages(_) => true,
             EvalError::Read { .. } | EvalError::NoApps(_) => true,
         }
     }
@@ -47,6 +51,9 @@ impl EvalError {
 
 #[derive(Debug, Deserialize)]
 struct Expected {
+    /// Orange cannot find the pages of this app without a model.
+    #[serde(default)]
+    needs_model: bool,
     endpoints: Vec<ExpectedEndpoint>,
     #[serde(default)]
     vulns: Vec<Case>,
@@ -117,7 +124,9 @@ pub struct Report {
     pub apps: BTreeMap<String, AppScore>,
 }
 
-pub fn run(dir: &Path) -> Result<Report, EvalError> {
+/// With a model, its pages are scored in place of those of the framework
+/// packs; its files go to a folder per app.
+pub fn run(dir: &Path, model: Option<&(Wish, PathBuf)>) -> Result<Report, EvalError> {
     let mut apps = Vec::new();
     find_apps(dir, 0, &mut apps);
     apps.sort();
@@ -136,7 +145,13 @@ pub fn run(dir: &Path) -> Result<Report, EvalError> {
         } else {
             name
         };
-        report.apps.insert(name, score_app(&app)?);
+        let model = model.map(|(wish, out)| (wish, out.join(name.replace('/', "-"))));
+        match score_app(&app, model)? {
+            Some(score) => {
+                report.apps.insert(name, score);
+            }
+            None => eprintln!("note: {name} is not scored: it needs --ask-model"),
+        }
     }
     Ok(report)
 }
@@ -161,25 +176,38 @@ fn find_apps(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn score_app(app: &Path) -> Result<AppScore, EvalError> {
+fn score_app(app: &Path, model: Option<(&Wish, PathBuf)>) -> Result<Option<AppScore>, EvalError> {
     let path = app.join("expected.yaml");
     let text = fs::read_to_string(&path).map_err(|e| EvalError::Read {
         path: path.clone(),
         message: e.to_string(),
     })?;
-    let expected: Expected = serde_saphyr::from_str(&text).map_err(|e| EvalError::Read {
+    let mut expected: Expected = serde_saphyr::from_str(&text).map_err(|e| EvalError::Read {
         path: path.clone(),
         message: e.to_string(),
     })?;
-    let outcome = scan::analyse(&Options {
+    if expected.needs_model && model.is_none() {
+        return Ok(None);
+    }
+    let mut options = Options {
         root: app.to_path_buf(),
         out: PathBuf::from("orange-out"),
         web_root: None,
         include_vendor: false,
         explain: false,
         quiet: false,
-    })?;
-    Ok(score(&outcome.plan, &expected))
+        pages: None,
+    };
+    if let Some((wish, out)) = model {
+        options.out = out;
+        options.pages =
+            modelpages::prepare(&options, wish).map_err(|e| EvalError::Pages(Box::new(e)))?;
+        /* Findings on such pages come in a later phase. */
+        expected.vulns.clear();
+        expected.safe.clear();
+    }
+    let outcome = scan::analyse(&options)?;
+    Ok(Some(score(&outcome.plan, &expected)))
 }
 
 type Key = (String, String, Option<String>);
@@ -304,10 +332,15 @@ fn score(plan: &Plan, expected: &Expected) -> AppScore {
     let hit_eps = want_eps.iter().filter(|k| found.contains_key(*k)).count();
     out.endpoint_recall = ratio(hit_eps, want_eps.len());
     out.endpoint_precision = ratio(hit_eps, found.len());
+    for (method, path) in found.keys().filter(|k| !want_eps.contains(*k)) {
+        out.problems.push(format!("no such page: {method} {path}"));
+    }
     let (mut params_total, mut params_hit, mut auth_total, mut auth_hit) = (0, 0, 0, 0);
     for e in &expected.endpoints {
         let Some(endpoint) = found.get(&(e.method.clone(), e.path.clone())) else {
             params_total += e.params.len();
+            out.problems
+                .push(format!("page not found: {} {}", e.method, e.path));
             continue;
         };
         for p in &e.params {
@@ -321,6 +354,11 @@ fn score(plan: &Plan, expected: &Expected) -> AppScore {
                 q.name == p.name && location(q.location).as_deref() == Some(p.location.as_str())
             }) {
                 params_hit += 1;
+            } else {
+                out.problems.push(format!(
+                    "parameter not found: {} ({}) of {} {}",
+                    p.name, p.location, e.method, e.path
+                ));
             }
         }
         if let Some(auth) = &e.auth {
@@ -329,6 +367,11 @@ fn score(plan: &Plan, expected: &Expected) -> AppScore {
                 && endpoint.auth.roles == auth.roles
             {
                 auth_hit += 1;
+            } else {
+                out.problems.push(format!(
+                    "who may open {} {}: {:?}, expected {:?}",
+                    e.method, e.path, endpoint.auth.roles, auth.roles
+                ));
             }
         }
     }

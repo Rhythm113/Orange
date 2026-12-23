@@ -21,6 +21,8 @@ use sha2::{Digest, Sha256};
 const WRITTEN: &str = ".orange-files.json";
 /// A larger file is no prompt and no settings.
 const MAX_BYTES: u64 = 256 * 1024;
+/// pages.yaml of a large project has thousands of entries.
+const MAX_LIST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserFile {
@@ -37,17 +39,41 @@ fn hash(text: &str) -> String {
         .collect()
 }
 
+/// A file that is there, and whether a person changed it.
+pub fn present(out: &Path, name: &str) -> io::Result<Option<UserFile>> {
+    let path = out.join(name);
+    match fs::metadata(&path) {
+        Ok(meta) if meta.len() > MAX_LIST_BYTES => Err(io::Error::other("the file is too large")),
+        Ok(_) => {
+            let text = fs::read_to_string(&path)?;
+            let changed = written(out).get(name) != Some(&hash(&text));
+            Ok(Some(UserFile { text, changed }))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn written(out: &Path) -> BTreeMap<String, String> {
+    fs::read(out.join(WRITTEN))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
 /// The file to use: the person's, or Orange's own, which is then written.
 /// `name` is a path inside `out` with forward slashes.
 pub fn keep(out: &Path, name: &str, shipped: &str) -> io::Result<UserFile> {
+    let limit = if shipped.len() as u64 > MAX_BYTES / 2 {
+        MAX_LIST_BYTES
+    } else {
+        MAX_BYTES
+    };
     let path = out.join(name);
     let list = out.join(WRITTEN);
-    let mut written: BTreeMap<String, String> = fs::read(&list)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let mut written = written(out);
     match fs::metadata(&path) {
-        Ok(meta) if meta.len() > MAX_BYTES => {
+        Ok(meta) if meta.len() > limit => {
             return Err(io::Error::other("the file is too large"));
         }
         Ok(_) => {

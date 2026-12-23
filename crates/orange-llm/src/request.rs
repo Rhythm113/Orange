@@ -45,6 +45,28 @@ impl Request {
         }
     }
 
+    /// The same with the question after the facts: a small model forgets
+    /// what stands before a lot of code.
+    pub fn with_question_last(
+        prompt: Prompt,
+        facts: &str,
+        question: &str,
+        schema: Value,
+        max_answer_tokens: u32,
+        redactor: &Redactor,
+    ) -> Self {
+        let user = format!(
+            "{}\n\nANSWER FORMAT: one JSON object that matches this JSON Schema, and nothing else.\n{schema}\n\nQUESTION:\n{question}\n",
+            facts.trim_end()
+        );
+        Self {
+            prompt,
+            user: redactor.redact(&user),
+            schema,
+            max_answer_tokens,
+        }
+    }
+
     /// The question again, with what was wrong with the last answer.
     pub(crate) fn again(&self, problem: &str, redactor: &Redactor) -> Self {
         let user = format!(
@@ -55,6 +77,26 @@ impl Request {
             user: redactor.redact(&user),
             ..self.clone()
         }
+    }
+
+    /// The schema for services that take no limits on lengths. The answer
+    /// format in the question still names them.
+    pub(crate) fn schema_without_limits(&self) -> Value {
+        fn strip(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    map.retain(|key, v| {
+                        !(matches!(key.as_str(), "maxLength" | "maxItems") && v.is_number())
+                    });
+                    map.values_mut().for_each(strip);
+                }
+                Value::Array(items) => items.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        let mut schema = self.schema.clone();
+        strip(&mut schema);
+        schema
     }
 
     /// Upper-leaning estimate: three bytes per token (PLAN 7.6).

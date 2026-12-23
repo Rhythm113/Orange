@@ -21,6 +21,7 @@ use orange_core::emit::{self, EmitError};
 use orange_core::openapi::OpenApi;
 use orange_core::plan::{Candidate, Confidence, IssueClass, Origin, Plan, Status};
 
+use crate::modelpages::ModelPages;
 use crate::scan::{self, Framework, Options, Outcome, ScanError};
 
 pub const REPORT_FILE: &str = "report.html";
@@ -189,8 +190,11 @@ fn findings(plan: &Plan) -> Vec<Finding<'_>> {
 }
 
 /// What the project holds that Orange cannot read yet, in plain words.
-fn blind_spots(root: &Path, outcome: &Outcome) -> Vec<String> {
+fn blind_spots(root: &Path, outcome: &Outcome, pages: Option<&ModelPages>) -> Vec<String> {
     let mut out = Vec::new();
+    if let Some(pages) = pages {
+        out.extend(model_words(pages, outcome));
+    }
     let frameworks: &[Framework] = &outcome.frameworks;
     for framework in frameworks {
         let name = &framework.title;
@@ -200,7 +204,7 @@ fn blind_spots(root: &Path, outcome: &Outcome) -> Vec<String> {
             )
         } else {
             format!(
-                "This project uses {name}. Orange cannot find its pages yet, so most of the project was NOT checked."
+                "This project uses {name}. Orange cannot find its pages by itself, so most of the project was NOT checked. {ASK}"
             )
         };
         if !out.contains(&line) {
@@ -219,17 +223,43 @@ fn blind_spots(root: &Path, outcome: &Outcome) -> Vec<String> {
     }
     if outcome.plan.endpoints.is_empty() {
         out.push(
-            "Orange found no page in this project, so NOTHING was checked. It may use a framework that Orange does not know."
-                .to_string(),
+            format!("Orange found no page in this project, so NOTHING was checked. It may use a framework that Orange does not know. {ASK}"),
         );
-    } else if frameworks.is_empty() {
+    } else if frameworks.is_empty() && pages.is_none() {
         let (unused, all) = unused_files(outcome);
         if unused >= 3 && unused * 3 > all {
             out.push(format!(
-                "{unused} of {all} PHP files belong to no page that Orange found, so they were NOT checked. The project may use a framework that Orange does not know."
+                "{unused} of {all} PHP files belong to no page that Orange found, so they were NOT checked. The project may use a framework that Orange does not know. {ASK}"
             ));
         }
     }
+    out
+}
+
+const ASK: &str = "With --ask-model, a model reads the framework and lists the pages.";
+
+/// What a model found, and what that does not mean.
+fn model_words(pages: &ModelPages, outcome: &Outcome) -> Vec<String> {
+    let mut out = Vec::new();
+    if outcome.found_by_model > 0 {
+        out.push(format!(
+            "{} pages were found with the help of a model, which also said who may open them. Models make mistakes: please read guide.md and pages.yaml next to this report and correct them. These pages were NOT checked for problems yet; a 0 means not checked.",
+            outcome.found_by_model
+        ));
+    }
+    if pages.not_known() > 0 {
+        out.push(format!(
+            "For {} of these pages it is not known who may open them.",
+            pages.not_known()
+        ));
+    }
+    if pages.not_listed > 0 {
+        out.push(format!(
+            "{} functions in the page folders belong to no page. They are listed at the end of pages.yaml; a page may be missing.",
+            pages.not_listed
+        ));
+    }
+    out.extend(pages.notes.iter().cloned());
     out
 }
 
@@ -304,7 +334,7 @@ pub fn run(options: &Options) -> Result<Audit, ScanError> {
     let api = OpenApi::from_plan("Orange scan", &outcome.plan, None)?;
     emit::write_outputs(&options.out, &outcome.plan, &api)?;
     let name = project_name(&options.root);
-    let blind = blind_spots(&options.root, &outcome);
+    let blind = blind_spots(&options.root, &outcome, options.pages.as_ref());
     let found = findings(&outcome.plan);
     let report = options.out.join(REPORT_FILE);
     std::fs::write(&report, html(&name, &outcome.plan, &found, &blind)).map_err(|source| {
@@ -334,7 +364,15 @@ fn classes() -> Vec<IssueClass> {
     all
 }
 
-fn headline(found: &[Finding<'_>], blind: &[String]) -> String {
+fn headline(plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> String {
+    /* "No problem" would be wrong when nothing was looked at. */
+    let pages = &plan.endpoints;
+    if !pages.is_empty() && pages.iter().all(|p| p.pack == orange_llm::discover::PACK) {
+        return format!(
+            "{} pages found. They were NOT checked for problems yet.",
+            pages.len()
+        );
+    }
     let review = found.iter().filter(|f| f.needs_review()).count();
     let likely = found.len() - review;
     let mut text = match likely {
@@ -355,7 +393,7 @@ fn headline(found: &[Finding<'_>], blind: &[String]) -> String {
 fn summary(name: &str, plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> String {
     let mut text = format!(
         "\n{name}: {}\n\n  {:<52} likely  to check\n",
-        headline(found, blind),
+        headline(plan, found, blind),
         "problem"
     );
     for class in classes() {
@@ -415,7 +453,7 @@ fn html(name: &str, plan: &Plan, found: &[Finding<'_>], blind: &[String]) -> Str
          <title>Orange report: {0}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n\
          <h1>Security report: {0}</h1>\n<p>{1}</p>\n",
         escape(name),
-        escape(&headline(found, blind))
+        escape(&headline(plan, found, blind))
     );
     if !blind.is_empty() {
         t.push_str("<div class=\"card warn\"><h3>What was not checked</h3>\n<ul>\n");

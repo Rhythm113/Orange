@@ -9,6 +9,11 @@
  *   settings   model.toml: which model, limits, prices
  *   prompts    the prompt files
  *   redact     takes secrets out of code
+ *   code       which code belongs to a page
+ *   guide      guide.md: how the project works
+ *   learn      the questions that fill the guide
+ *   pagelist   pages.yaml: the pages
+ *   discover   finds the pages with the guide
  *   pages      one question per page
  *   answers    the answer formats
  *   ask        asks: cache, budget, check, second try, fallback
@@ -18,6 +23,11 @@
 pub mod answers;
 pub mod ask;
 pub mod cache;
+pub mod code;
+pub mod discover;
+pub mod guide;
+pub mod learn;
+pub mod pagelist;
 pub mod pages;
 pub mod prompts;
 pub mod provider;

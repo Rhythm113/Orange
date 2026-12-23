@@ -1827,6 +1827,7 @@ dependencies = [
  "regex",
  "reqwest",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
  "thiserror",

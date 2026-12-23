@@ -19,15 +19,18 @@ use orange_llm::cache::Cache;
 use orange_llm::pages::{PageQuestion, page_questions};
 use orange_llm::prompts::{self, Prompt};
 use orange_llm::provider::Access;
-use orange_llm::redact::{Redactor, env_values};
+use orange_llm::redact::Redactor;
 use orange_llm::request::Request;
 use orange_llm::settings::{self, ProviderKind, Settings, SettingsError, is_local};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::ModelArgs;
+use crate::modelpages::{self, PagesError, Setup, Wish};
 use crate::scan::{Options, Outcome};
-use crate::userfiles;
+
+/// The questions of --ask-model depend on the answers before them.
+const LEARN_NOTE: &str = "\n\n  Pages Orange cannot find by itself: --ask-model lets the model find them. That asks about 8\n  questions on how the project works and then one for every few pages; each holds only the code\n  of those pages. 00000-learn.txt is the first one.";
 
 /// Folder of the questions inside the results folder.
 const FOLDER: &str = "dry-run";
@@ -43,9 +46,12 @@ pub enum ModelError {
     },
     #[error("{0}")]
     NoAnswer(String),
+    /// A file of the person that cannot be read as it is.
+    #[error("{0}")]
+    NotUsable(String),
 }
 
-fn io(path: &Path) -> impl FnOnce(std::io::Error) -> ModelError + '_ {
+pub fn io(path: &Path) -> impl FnOnce(std::io::Error) -> ModelError + '_ {
     move |source| ModelError::Io {
         path: path.to_path_buf(),
         source,
@@ -53,24 +59,17 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> ModelError + '_ {
 }
 
 /// Builds and writes the questions; returns the text for the screen.
-pub fn run(options: &Options, outcome: &Outcome, args: &ModelArgs) -> Result<String, ModelError> {
+pub fn run(options: &Options, outcome: &Outcome, wish: &Wish) -> Result<String, PagesError> {
     let out = &options.out;
-    let keep =
-        |name: &str, shipped| userfiles::keep(out, name, shipped).map_err(io(&out.join(name)));
-    let file = keep(settings::FILE_NAME, settings::SHIPPED)?;
-    let settings = Settings::parse(&file.text, args.provider, args.model.as_deref())?;
-    let prompt_name = format!("prompts/{}", prompts::ANALYSE.0);
-    let prompt = Prompt::from_file(&keep(&prompt_name, prompts::ANALYSE.1)?.text);
-
-    let read = |path: &str| {
-        let bytes = fs::read(options.root.join(path)).ok()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+    let setup = modelpages::setup(options, &outcome.env_files, &wish.args, settings::SHIPPED)?;
+    let learn = if options.pages.is_none() {
+        modelpages::first_question(options, wish, &setup)?
+    } else {
+        None
     };
-    let mut secrets = Access::Environment.secrets(&settings);
-    for path in &outcome.env_files {
-        secrets.extend(read(path).iter().flat_map(|text| env_values(text)));
-    }
-    let redactor = Redactor::new(secrets);
+    let Setup { settings, redactor } = setup;
+    let prompt = modelpages::prompt(out, prompts::ANALYSE)?;
+    let read = |path: &str| modelpages::read(&options.root, path, false);
     let built = page_questions(
         &outcome.plan,
         &outcome.model,
@@ -91,19 +90,30 @@ pub fn run(options: &Options, outcome: &Outcome, args: &ModelArgs) -> Result<Str
         .collect();
 
     let folder = out.join(FOLDER);
-    write_questions(&folder, &built.questions).map_err(io(&folder))?;
-    Ok(summary(&settings, &built, &new, out))
+    write_questions(&folder, learn.as_ref(), &built.questions).map_err(io(&folder))?;
+    let mut text = summary(&settings, &built, &new, out);
+    if learn.is_some() {
+        text.push_str(LEARN_NOTE);
+    }
+    Ok(text)
 }
 
 /// One file per question. Files of an earlier dry run are replaced; anything
 /// else in the folder stays.
-fn write_questions(folder: &Path, questions: &[PageQuestion]) -> std::io::Result<()> {
+fn write_questions(
+    folder: &Path,
+    learn: Option<&Request>,
+    questions: &[PageQuestion],
+) -> std::io::Result<()> {
     fs::create_dir_all(folder)?;
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         if entry.file_name().to_str().is_some_and(is_ours) && entry.file_type()?.is_file() {
             fs::remove_file(entry.path())?;
         }
+    }
+    if let Some(request) = learn {
+        fs::write(folder.join("00000-learn.txt"), question_text(request))?;
     }
     for (i, question) in questions.iter().enumerate() {
         let name = file_name(i + 1, &question.name);

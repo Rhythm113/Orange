@@ -25,9 +25,14 @@ use orange_core::config::{CONFIG_FILE, Config, ConfigError, MAX_CONFIG_BYTES};
 use orange_core::emit::{self, EmitError};
 use orange_core::ir::{CodeModel, Diagnostic, Route, Severity, SourceFile};
 use orange_core::openapi::{OpenApi, OpenApiError};
-use orange_core::plan::{Generator, Plan, Run, RunMode};
+use orange_core::outline::Outline;
+use orange_core::plan::{DecidedBy, Generator, Plan, Run, RunMode};
 use orange_lang::framework::{self, Detected};
 use orange_lang::{MAX_SOURCE_BYTES, Project, ProjectFile};
+use orange_llm::code::code_model;
+use orange_llm::{discover, pagelist};
+
+use crate::modelpages::ModelPages;
 
 /// More files than this in one scan is refused. The largest repositories
 /// Orange is meant for are far below it.
@@ -84,6 +89,8 @@ pub struct Outcome {
     pub env_files: Vec<String>,
     /// Files with code in a language Orange cannot read, by language.
     pub other_code: BTreeMap<&'static str, usize>,
+    /// Pages that came from pages.yaml.
+    pub found_by_model: usize,
     /// The frameworks found (D62), read by a pack or not.
     pub frameworks: Vec<Framework>,
 }
@@ -106,6 +113,8 @@ pub struct Options {
     pub explain: bool,
     /// Leave out the notes and warnings; the plan still counts them.
     pub quiet: bool,
+    /// Pages from pages.yaml, found with the help of a model (Phase 5).
+    pub pages: Option<ModelPages>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +122,72 @@ pub struct Summary {
     pub files_scanned: u32,
     pub warnings: u32,
     pub endpoints: usize,
+}
+
+/// The code no framework pack reads, for the model jobs.
+#[derive(Debug)]
+pub struct Sources {
+    pub paths: BTreeSet<String>,
+    pub outline: Outline,
+    pub env_files: Vec<String>,
+}
+
+/// Tests are not pages, and a model takes their classes for pages.
+fn is_test(path: &str) -> bool {
+    let folders = path.rsplit_once('/').map_or("", |(f, _)| f);
+    folders
+        .split('/')
+        .any(|f| f.eq_ignore_ascii_case("test") || f.eq_ignore_ascii_case("tests"))
+}
+
+/// `model_only` leaves the framework packs out.
+pub fn sources(options: &Options, model_only: bool) -> Result<Sources, ScanError> {
+    let root = options.root.as_path();
+    if !root.is_dir() {
+        return Err(ScanError::NotAFolder(root.to_path_buf()));
+    }
+    let skip = fs::canonicalize(&options.out).ok();
+    let paths = walk(root, skip.as_deref(), options.include_vendor)?;
+    let paths: BTreeSet<String> = paths.into_iter().collect();
+    let apps = framework::detect(&paths);
+    let free = |p: &str| model_only || !apps.iter().any(|a| a.claims(p));
+    let mut outline = Outline::default();
+    for pack in orange_lang::all_packs() {
+        if pack.is_framework() {
+            continue;
+        }
+        let own = paths
+            .iter()
+            .filter(|p| free(p) && !is_test(p) && has_extension(p, pack.extensions()));
+        for file in read_files(root, own.map(String::as_str), &mut Vec::new()) {
+            if let Some(part) = pack.outline(&file.path, &file.source) {
+                outline.extend(part);
+            }
+        }
+    }
+    Ok(Sources {
+        env_files: env_files(&paths),
+        paths,
+        outline,
+    })
+}
+
+/// The source without its comments (D82), or as it is when no pack reads
+/// this kind of file.
+pub fn without_comments(path: &str, source: Vec<u8>) -> Vec<u8> {
+    orange_lang::all_packs()
+        .iter()
+        .filter(|p| has_extension(path, p.extensions()))
+        .find_map(|p| p.without_comments(&source))
+        .unwrap_or(source)
+}
+
+fn env_files<'p>(paths: impl IntoIterator<Item = &'p String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with(".env")))
+        .cloned()
+        .collect()
 }
 
 /// `orange scan`: analyse and write both files.
@@ -175,7 +250,11 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
 
     /* The harness: find the frameworks, then run each framework pack once
      * per app on that app's files, and the other packs on the rest. */
-    let apps = framework::detect(&all_paths);
+    let mut apps = framework::detect(&all_paths);
+    if let Some(found) = &options.pages {
+        /* What the model read, no framework pack reads again. */
+        apps.retain(|a| a.profile.pack.is_some() && !found.model_only);
+    }
     if !options.quiet {
         for app in &apps {
             let place = if app.base.is_empty() { "." } else { app.base };
@@ -206,7 +285,10 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
             .copied()
             .filter(|p| match &app {
                 Some(app) => app.reads(p),
-                None => !apps.iter().any(|a| a.claims(p)),
+                None => {
+                    !apps.iter().any(|a| a.claims(p))
+                        && !options.pages.as_ref().is_some_and(|m| m.takes(p))
+                }
             })
             .collect();
         if own.is_empty() {
@@ -273,6 +355,42 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         model.includes.extend(output.code_model.includes);
     }
 
+    let mut found_by_model = 0;
+    if let Some(found) = &options.pages {
+        let checked = found.pages.check(&found.outline);
+        for problem in &checked.problems {
+            diagnostics.push(Diagnostic::warning(pagelist::FILE_NAME, problem.clone()));
+        }
+        /* A page a pack has read itself is known better. */
+        let known: BTreeSet<_> = routes.iter().map(|r| (r.method, r.path.clone())).collect();
+        let new: Vec<Route> = discover::routes(&checked, &found.guide, &found.outline)
+            .into_iter()
+            .filter(|r| !known.contains(&(r.method, r.path.clone())))
+            .collect();
+        found_by_model = new.len();
+        routes.extend(new);
+        let read: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let own = code_model(&found.outline, &read);
+        let new: BTreeSet<&str> = own.functions.iter().map(|f| f.file.as_str()).collect();
+        let new: Vec<SourceFile> = new
+            .into_iter()
+            .map(|path| SourceFile {
+                path: path.to_string(),
+                pack: discover::PACK.to_string(),
+                error_line: None,
+            })
+            .collect();
+        files.extend(new);
+        packs_used.insert(discover::PACK.to_string());
+        let offset = model.functions.len();
+        model.functions.extend(own.functions);
+        model.calls.extend(own.calls.into_iter().map(|mut c| {
+            c.from += offset;
+            c.to += offset;
+            c
+        }));
+    }
+
     diagnostics.sort();
     diagnostics.dedup();
     for diagnostic in &diagnostics {
@@ -284,23 +402,36 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         }
     }
 
-    let analysis = orange_graph::analyse(&files, &routes, &model, &config);
+    let mut analysis = orange_graph::analyse(&files, &routes, &model, &config);
+    /* Who gets in was said by a model here. Rules that compare such answers
+     * would sound sure of something nobody has checked (D91). */
+    for endpoint in &mut analysis.endpoints {
+        if endpoint.pack == discover::PACK {
+            endpoint.auth.decided_by = DecidedBy::Llm;
+            endpoint.candidates.clear();
+        }
+    }
+    let asked = options.pages.as_ref().and_then(|m| m.asked.clone());
     let mut plan = Plan {
         schema_version: orange_core::SCHEMA_VERSION.to_string(),
         generator: Generator {
             name: orange_core::GENERATOR_NAME.to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            prompt_version: None,
+            prompt_version: asked.as_ref().map(|a| a.prompts.clone()),
         },
         run: Run {
-            mode: RunMode::NoLlm,
+            mode: if asked.is_some() {
+                RunMode::Llm
+            } else {
+                RunMode::NoLlm
+            },
             root: ".".to_string(),
             commit: crate::githead::short_head(root),
             packs: packs_used.into_iter().collect(),
             web_root: web_root_used,
             files_scanned: u32::try_from(files.len()).unwrap_or(u32::MAX),
             warnings,
-            llm: None,
+            llm: asked.map(|a| a.run),
         },
         roles: analysis.roles,
         endpoints: analysis.endpoints,
@@ -313,11 +444,8 @@ pub fn analyse(options: &Options) -> Result<Outcome, ScanError> {
         warnings,
         model,
         other_code: other_code(&paths),
-        env_files: paths
-            .iter()
-            .filter(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with(".env")))
-            .cloned()
-            .collect(),
+        env_files: env_files(&paths),
+        found_by_model,
         frameworks: apps
             .iter()
             .map(|a| Framework {
@@ -494,4 +622,15 @@ fn walk(root: &Path, skip: Option<&Path>, include_vendor: bool) -> Result<Vec<St
 
     found.sort();
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_folders_make_a_test() {
+        assert!(is_test("tests/unit/Page.php") && is_test("app/Test/Page.php"));
+        assert!(!is_test("app/tests.php") && !is_test("app/contest/Page.php"));
+    }
 }

@@ -1,0 +1,10 @@
+{
+    "name": "orange/workshop",
+    "description": "Orange fixture: a repair shop (Author: Rhythm113)",
+    "require": {
+        "php": ">=8.1",
+        "slim/slim": "^4.12",
+        "slim/psr7": "^1.6"
+    },
+    "autoload": { "psr-4": { "Workshop\\": "src/" } }
+}

@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 
 use orange_core::config::Config;
 use orange_core::ir::{CodeModel, Diagnostic, Route, SourceFile};
+use orange_core::outline::Outline;
 
 use framework::Detected;
 
@@ -118,6 +119,17 @@ pub trait LanguagePack: Send + Sync {
 
     /// Parses every file and finds the routes.
     fn analyse(&self, project: &Project<'_>) -> PackOutput;
+
+    /// Classes, functions and calls of one file, for the pages a model
+    /// finds. None from a pack that has none to give.
+    fn outline(&self, _path: &str, _source: &[u8]) -> Option<Outline> {
+        None
+    }
+
+    /// The source with its comments blanked and its lines kept (D82).
+    fn without_comments(&self, _source: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Every pack compiled into this build, in a fixed order.

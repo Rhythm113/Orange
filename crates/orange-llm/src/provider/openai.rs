@@ -164,7 +164,12 @@ impl OpenAi {
                 { "role": "user", "content": request.user.as_str() }
             ],
             "format": request.schema,
-            "options": { "num_ctx": room, "num_predict": request.max_answer_tokens }
+            /* The same question gets the same answer (D90). */
+            "options": {
+                "num_ctx": room,
+                "num_predict": request.max_answer_tokens,
+                "temperature": 0
+            }
         });
         /* Not every model can think, so it is only ever switched off. */
         if self.effort == Effort::Low {

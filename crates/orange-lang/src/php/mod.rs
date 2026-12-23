@@ -12,6 +12,7 @@
 mod catalogue;
 mod facts;
 mod mvc;
+mod outline;
 mod routes;
 
 pub use routes::{FileRole, NotEndpoint};
@@ -19,6 +20,7 @@ pub use routes::{FileRole, NotEndpoint};
 use std::collections::BTreeSet;
 
 use orange_core::ir::{Diagnostic, SourceFile};
+use orange_core::outline::Outline;
 
 use facts::{FileFacts, FwCx};
 
@@ -244,6 +246,16 @@ impl LanguagePack for PhpPlain {
 
     fn analyse(&self, project: &Project<'_>) -> PackOutput {
         self.analyse_with_roles(project).0
+    }
+
+    fn outline(&self, path: &str, source: &[u8]) -> Option<Outline> {
+        let parsed = self.parse(source).ok()?;
+        Some(outline::outline(path, source, parsed.tree.root_node()))
+    }
+
+    fn without_comments(&self, source: &[u8]) -> Option<Vec<u8>> {
+        let parsed = self.parse(source).ok()?;
+        Some(outline::without_comments(source, parsed.tree.root_node()))
     }
 }
 

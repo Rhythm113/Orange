@@ -100,7 +100,7 @@ impl Converse {
         if self.strict {
             let schema = JsonSchemaDefinition::builder()
                 .name("answer")
-                .schema(request.schema.to_string())
+                .schema(request.schema_without_limits().to_string())
                 .build()
                 .map_err(|e| wrong(&e))?;
             let format = OutputFormat::builder()

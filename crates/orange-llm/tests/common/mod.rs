@@ -41,6 +41,8 @@ pub enum Reply {
     Stall(Duration),
     /// Sends the client to another address.
     Redirect(String),
+    /// Works out the answer from the request body; stays for all requests.
+    Think(fn(&str) -> String),
 }
 
 pub struct Server {
@@ -125,7 +127,19 @@ fn serve(
     }
     let echo = got.headers.join(" ").replace('"', "'");
     seen.lock().expect("lock").push(got);
-    let next = script.lock().expect("lock").pop_front();
+    let next = {
+        let mut script = script.lock().expect("lock");
+        match script.front() {
+            Some(Reply::Think(f)) => Some(Reply::Think(*f)),
+            _ => script.pop_front(),
+        }
+    };
+    let question = seen
+        .lock()
+        .expect("lock")
+        .last()
+        .map(|g| g.body.clone())
+        .unwrap_or_default();
     let (status, more, text) = match next.unwrap_or(Reply::Json(500, "{}".into())) {
         Reply::Json(status, text) => (status, String::new(), text),
         Reply::Echo(status) => {
@@ -138,6 +152,7 @@ fn serve(
             std::thread::sleep(time);
             return Ok(());
         }
+        Reply::Think(answer) => (200, String::new(), answer(&question)),
         Reply::Redirect(to) => (307, format!("location: {to}\r\n"), String::new()),
     };
     write!(

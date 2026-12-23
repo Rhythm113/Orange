@@ -13,6 +13,7 @@ mod audit;
 mod dryrun;
 mod eval;
 mod githead;
+mod modelpages;
 mod scan;
 mod userfiles;
 
@@ -20,6 +21,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use dryrun::ModelError;
+use eval::EvalError;
+use modelpages::{PagesError, Wish};
 use orange_llm::settings::ProviderKind;
 
 /// Formats of `orange graph --dump` (D40).
@@ -79,6 +83,13 @@ enum Command {
         /// Show what a model would be asked and what it would cost; sends nothing
         #[arg(long)]
         dry_run: bool,
+        /// Let a model read the framework and list the pages. Sends code of the
+        /// project to the model in model.toml
+        #[arg(long, conflicts_with = "dry_run")]
+        ask_model: bool,
+        /// Use only the pages a model found, also for a framework Orange reads itself
+        #[arg(long)]
+        model_only: bool,
         #[command(flatten)]
         model: ModelArgs,
     },
@@ -140,6 +151,16 @@ enum Command {
         /// Print the report as JSON instead of a table
         #[arg(long)]
         json: bool,
+        /// Score the pages a model finds, without the framework packs. The
+        /// comments in the code are not shown to it
+        #[arg(long)]
+        ask_model: bool,
+        /// A model.toml for --ask-model
+        #[arg(long, value_name = "FILE", requires = "ask_model")]
+        settings: Option<PathBuf>,
+        /// Folder for guide.md, pages.yaml and the answers of the model
+        #[arg(long, default_value = "orange-out/eval")]
+        out: PathBuf,
     },
     /// Print the JSON Schema of orange-plan.yaml
     Schema {
@@ -147,6 +168,15 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+}
+
+fn pages_failed(error: &PagesError) -> ExitCode {
+    eprintln!("error: {error}");
+    ExitCode::from(match error {
+        PagesError::Model(ModelError::NoAnswer(_)) => EXIT_NO_ANSWER,
+        PagesError::Scan(e) if !e.is_usage() => EXIT_INTERNAL,
+        _ => EXIT_USAGE,
+    })
 }
 
 fn main() -> ExitCode {
@@ -167,15 +197,28 @@ fn main() -> ExitCode {
             open,
             web_root,
             dry_run,
+            ask_model,
+            model_only,
             model,
         } => {
-            let options = scan::Options {
+            let mut options = scan::Options {
                 out: out.unwrap_or_else(|| audit::default_out(&dir)),
                 root: dir,
                 web_root,
                 include_vendor: false,
                 explain: false,
                 quiet: true,
+                pages: None,
+            };
+            let wish = Wish {
+                ask: ask_model,
+                model_only,
+                args: model,
+                ..Wish::default()
+            };
+            options.pages = match modelpages::prepare(&options, &wish) {
+                Ok(pages) => pages,
+                Err(error) => return pages_failed(&error),
             };
             match audit::run(&options) {
                 Ok(done) => {
@@ -185,7 +228,7 @@ fn main() -> ExitCode {
                         eprintln!("  could not open a browser; open the report file yourself");
                     }
                     if dry_run {
-                        match dryrun::run(&options, &done.outcome, &model) {
+                        match dryrun::run(&options, &done.outcome, &wish) {
                             Ok(text) => eprintln!("{text}"),
                             Err(error) => {
                                 eprintln!("error: {error}");
@@ -237,6 +280,7 @@ fn main() -> ExitCode {
                 include_vendor,
                 explain,
                 quiet: false,
+                pages: None,
             };
             match scan::run(&options) {
                 Ok(summary) => {
@@ -275,6 +319,7 @@ fn main() -> ExitCode {
                 include_vendor,
                 explain: false,
                 quiet: false,
+                pages: None,
             };
             let outcome = match scan::analyse(&options) {
                 Ok(outcome) => outcome,
@@ -315,9 +360,30 @@ fn main() -> ExitCode {
             baseline,
             write_baseline,
             json,
+            ask_model,
+            settings,
+            out,
         } => {
-            let report = match eval::run(&dir) {
+            let settings = match settings.map(std::fs::read_to_string).transpose() {
+                Ok(settings) => settings,
+                Err(error) => {
+                    eprintln!("error: cannot read the settings: {error}");
+                    return ExitCode::from(EXIT_USAGE);
+                }
+            };
+            let model = ask_model.then(|| {
+                let wish = Wish {
+                    ask: true,
+                    model_only: true,
+                    settings,
+                    hide_comments: true,
+                    ..Wish::default()
+                };
+                (wish, out)
+            });
+            let report = match eval::run(&dir, model.as_ref()) {
                 Ok(report) => report,
+                Err(EvalError::Pages(error)) => return pages_failed(&error),
                 Err(error) => {
                     eprintln!("error: {error}");
                     return ExitCode::from(if error.is_usage() {

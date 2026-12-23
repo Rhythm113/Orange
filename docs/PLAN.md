@@ -15,8 +15,9 @@ framework, simple text files hold what it learned, and the engine turns code int
 finds IDOR, RCE, SQL injection and the rest. Section 1.1 says what was wrong with the plan before.
 Phase 4 (model connection, Bedrock first) is done 2026-12-23 and committed locally; criteria and results
 are in 8.12. Of real models, only one on this machine was asked so far. Production code never leaves
-this machine (D84). Phase 5 waits for the user. Decisions D1 to D87 are in section 14. Next free
-decision number: D88.
+this machine (D84). Phase 5 (a model reads the framework and the pages) is done 2026-12-23; results are at
+the end of 8.13. Decisions D1 to D93 are in section 14. Next free
+decision number: D94.
 
 ## 1. Goals
 
@@ -1557,6 +1558,113 @@ The safe twin of the command-execution page was left alone, which is right. The 
 6. So this model is no replacement for the engine, and its use for frameworks is what Phase 5 has to
 measure.
 
+### 8.13 Phase 5 - the model reads the framework and the pages (D68 to D70)
+
+Started 2026-12-23. Risk tier 2. Only the user's local model is asked, and only about the sample apps
+and, on this machine, the production projects (D84). A larger download or a hosted model needs a new
+yes.
+
+#### What was tried first (throwaway scripts, `campus`, `qwen3.5:9b`, thinking off)
+
+| Way of asking | Result |
+|---|---|
+| one page file at a time, the model writes the addresses | 23 of 48 pages right, 12 invented addresses |
+| the model describes the address rule as a pattern | useless pattern (`/auth/login`) |
+| the engine shows real candidate addresses, the model picks | 20 of 42 addresses |
+| the same, after the model named the framework and wrote one sentence of reason | 33 of 42 addresses, 2 wrong |
+
+So the model says which rule holds, and the engine applies it to every function (D88). The route table
+was read without a mistake in every run.
+
+#### Acceptance criteria (Phase 5)
+
+| # | Criterion | How it is checked |
+|---|-----------|-------------------|
+| AC5.1 | `guide.md` is written in plain words, and every file, class and function it names exists | tests with recorded answers that name things that do not exist |
+| AC5.2 | `pages.yaml` has one entry per page: method, address, function, who may open it. Invented functions are refused, two pages never share a method and address, functions nobody listed are counted in the report | recorded answers with each mistake |
+| AC5.3 | A `guide.md` or `pages.yaml` changed by hand is used and never written over; a wrong line in it gives a message with the line, not a crash | tests that edit the files and run again |
+| AC5.4 | The pages reach `openapi.yaml`, `orange-plan.yaml` and the report, marked as found by a model; the report says that findings on them are not looked for yet | test on the written files; OpenAPI validation in CI |
+| AC5.5 | No code goes to a model unless the user asks for it on the command line; `--dry-run` shows the first questions; with `pages.yaml` there a run needs no model | connection counts at the stand-in server |
+| AC5.6 | With the CodeIgniter 3 code switched off, `campus` is scored against its answer key: addresses, methods, access, parameters. Comments are taken out first (D82) | `orange eval` with the local model, numbers below |
+| AC5.7 | The production pages found this way are compared with the 1,754 known page functions, on this machine only | counts below, no names |
+| AC5.8 | A sample app in a framework Orange has no code or profile for is read with no change to Orange, and scored | new fixture, written before the first run on it |
+| AC5.9 | Code that tells the model what to answer cannot hide a function: it is counted as not listed | test with a planted comment and a model that obeys it |
+| AC5.10 | `ci/ci.sh all` passes; no framework names in Rust; scores of `shop` and `campus` without a model do not drop | CI |
+
+#### Results (Phase 5)
+
+Model for all numbers: `qwen3.5:9b` on the user's machine (graphics card with 8 GB), thinking off,
+temperature 0. Comments are taken out of the code first (D82), and the CodeIgniter 3 reader is off.
+
+| Sample app | Run | Pages found | Precision | Parameters | Access |
+|---|---|---|---|---|---|
+| `campus` (CodeIgniter 3) | first run of the whole chain | 4% | 40% | 4% | 50% |
+| `campus` | before the production comparison | 97.9% | 94.0% | 98.0% | 85.1% |
+| `campus` | last run | 97.9% | 94.0% | 98.0% | 91.5% |
+| `workshop` (Slim 4) | first run, app written before it, nothing tuned on it | 100% | 84.2% | 100% | 62.5% |
+| `workshop` | last run | 100% | 100% | 100% | 100% |
+
+What made the difference was never a better model but less left to the model:
+
+- One question per topic. The default function of a class was answered wrongly three times next to a
+  route table, and rightly as a question of its own.
+- Facts from the code decide what they can: a call whose result nobody uses gives no request value; a
+  folder whose files are named by functions is loaded, not opened; addresses that stand in the code
+  vote for the address rule; an entry must hold a part of its address as a text.
+- A page is shown only its own entry with the groups around it, and can only be said to be stopped by
+  code that runs for it.
+- Whether code has a condition at all is a fact, and the model is told so (D93). A page where a visitor
+  logs in is not guarded by the password it compares; the engine applies that, not the model.
+
+Honest limits:
+
+- Both apps were used to improve Orange, so the last runs flatter it. The first run on `workshop` is the
+  fair number for an unknown app. A fresh app is needed at the next change of the prompts.
+- The runs differ a little although the settings are the same: access on `campus` was between 83% and
+  92% in the last runs, on `workshop` between 88% and 100%.
+- The dangerous mistake is an open page called protected. On `campus` that still happens for 1 of
+  47 pages, a trap where a check looks as if it applied; other runs had 1 to 3. The report asks the
+  person to read `pages.yaml`.
+- A key that is checked inside the framework itself, not in the project, is not seen.
+
+Comparison with the production projects (AC5.7), on this machine only, against the pages that the
+CodeIgniter 3 reader of Orange finds:
+
+| | Project A, first run | Project A, last run | Project B, first run | Project B, second run |
+|---|---|---|---|---|
+| Known page functions found | 654 of 700 | 654 of 700 | 1,052 of 1,054 | 1,052 of 1,054 |
+| Extra functions listed as pages | 220 | 19 | 65 | 52 |
+| Same address and method | 794 of 965 | 794 of 965 | 1,122 of 1,410 | 1,122 of 1,410 |
+| Pages where both can say who may open them | 788 | 788 | 10 | 10 |
+| - same answer | 504 | 576 | 4 | 4 |
+| - reader says open, model says protected | 269 | 186 | 6 | 6 |
+| - reader says protected, model says open | 11 | 23 | 0 | 0 |
+| - model does not know | 4 | 3 | 0 | 0 |
+| Time | 38 min | 28 min | 45 min | 47 min |
+
+- Together 1,706 of the 1,754 known page functions are found (97%).
+- Project A had three runs. The second, with rules (1) to (5) of D93, had fewer extra pages but 291 open
+  pages called protected: 179 of them leaned on two functions that nothing in the project switches on.
+  Rule (6) of D93 came from that. The last run used the saved answers of the second for the guide.
+  Project B was not run again after rule (6): the class it names there is named by a settings file.
+- Who may open a page is the weak part. The 186 are not all mistakes of the model, because the reader does
+  not see every kind of check, but nobody has looked at them one by one. For 110 of them the model
+  says that the page itself has the check. A list made by this small model needs a person, or
+  a stronger model, before anyone relies on the word "protected".
+- Project B says little about access: the reader knows who may open only 10 of the pages compared.
+
+| AC | Result |
+|---|---|
+| AC5.1 to AC5.5, AC5.9 | met: `crates/orange-cli/tests/modelpages.rs`, with recorded answers that are wrong on purpose |
+| AC5.6 | met: table above |
+| AC5.7 | met as a comparison: 97% of the known page functions found. Who may open them agrees for 576 of 788 pages in project A, see the limits above |
+| AC5.8 | met: `fixtures/php-slim/workshop`; no framework is named in Rust |
+| AC5.10 | met: `ci/ci.sh all` passes with 162 tests; scores of `shop` and `campus` without a model did not drop. The `openapi` stage also checks an API spec made from a page list |
+
+Also found on the way: the model could have asked for a file such as `.env` by guessing its name. Only
+files with code can be picked now, and a test asks for it. The old headline "No likely problem found"
+would have stood above pages nobody checked; it now says that they were not checked (D91).
+
 ## 9. Test plan
 
 ### 9.1 Fixture apps
@@ -2073,6 +2181,33 @@ Repository (2026-12-23):
   without knowing a framework by name: no page found, code in another language, or more than a third
   of the PHP files used by no page. Before, a project in an unknown framework got a report full of
   zeros and no warning; that was found while correcting the README.
+- D88. (made by the agent, tell me if it should change) The model says which rule holds, the engine
+  applies it. The model names the framework, picks real example addresses, says which function names
+  are special, and reads address tables. The engine builds the address of every function, collects the
+  request values, and shows for each page exactly the code that runs for it.
+- D89. (made by the agent, tell me if it should change) Code goes to a model only with `--ask-model`.
+  When `pages.yaml` is there, a plain audit uses it and asks nobody. `--model-only` leaves the frozen
+  CodeIgniter 3 reader out, for measuring.
+- D90. (made by the agent, tell me if it should change) Questions are closed: a short reason first, then a
+  choice from what the engine found in the code. A choice can only be a function that runs for that
+  page. An answer whose reason leans on code that does not run there becomes "not known". What the code
+  itself settles is not asked, for example the method of a page that names none.
+- D91. (made by the agent, tell me if it should change) Pages found by a model get no findings before
+  Phase 6. The headline and the report say that they were NOT checked, so a 0 is not read as safe.
+- D92. (made by the agent, tell me if it should change) A `guide.md` or `pages.yaml` changed by hand wins
+  and is never written over. A changed guide is used for a new list only with `--ask-model`.
+- D93. (made by the agent, tell me if it should change) Six facts are taken from the code because the
+  comparison with the production projects (AC5.7) showed the model getting them wrong: (1) files in a
+  folder named `test` or `tests` are not shown to the model and are never pages; (2) a file in which at
+  least three lines name a function together with its class is a table of addresses, whether or not the
+  model picked it; (3) what a class inherits from a class of the project without a parent of its own, in
+  another file, is no page; (4) a function without a condition is said to have none, and one that also
+  calls nothing cannot be named as a check; (5) a folder that only holds the root class of the pages in
+  another folder has no pages itself; (6) a file with a class runs before every page only when other
+  code, or a settings file, names that class or the file. Left out files are counted in the report.
+  (3) can hide a page that a project's own base class offers. It is listed at the end of `pages.yaml`
+  only when that class is in a folder with pages. (6) can leave out a check that a framework finds by
+  the name of its file alone; its pages are then called open, which a person sees, not protected.
 
 Supersession: a change is a new decision ("D9. Supersedes D2: ..."); the old entry keeps its text and
 gets "[superseded by D9, DATE]" appended.

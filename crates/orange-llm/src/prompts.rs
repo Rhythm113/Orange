@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 /// A prompt Orange ships with: file name and text.
 pub const ANALYSE: (&str, &str) = ("analyse.md", include_str!("../../../prompts/analyse.md"));
 
+pub const LEARN: (&str, &str) = ("learn.md", include_str!("../../../prompts/learn.md"));
+pub const PAGES: (&str, &str) = ("pages.md", include_str!("../../../prompts/pages.md"));
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
     pub text: String,
@@ -30,9 +33,25 @@ impl Prompt {
             Some(rest) => rest.split_once("-->").map_or("", |(_, text)| text),
             None => trimmed,
         };
+        Self::new(text)
+    }
+
+    fn new(text: &str) -> Self {
         let text = text.trim().to_string();
         let version = hex(&Sha256::digest(text.as_bytes()))[..12].to_string();
         Self { text, version }
+    }
+
+    /// A prompt file with several questions: the first part, which goes with
+    /// each of them, and the text under one heading. A change under another
+    /// heading does not matter.
+    pub fn part(&self, name: &str) -> (Self, &str) {
+        let mut parts = self.text.split("\n## ");
+        let first = parts.next().unwrap_or("");
+        let own = parts
+            .find_map(|p| p.strip_prefix(name)?.strip_prefix('\n'))
+            .unwrap_or("");
+        (Self::new(first), own.trim())
     }
 }
 
@@ -49,6 +68,14 @@ mod tests {
         let prompt = Prompt::from_file(ANALYSE.1);
         assert!(prompt.text.starts_with("You review"), "{}", prompt.text);
         assert!(!prompt.text.contains("Author"));
+    }
+
+    #[test]
+    fn a_part_is_the_first_part_and_its_own() {
+        let prompt = Prompt::from_file("Rules.\n\n## one\n\nFirst.\n\n## two\n\nSecond.\n");
+        let (first, own) = prompt.part("two");
+        assert_eq!((first.text.as_str(), own), ("Rules.", "Second."));
+        assert_eq!(prompt.part("three").1, "");
     }
 
     #[test]

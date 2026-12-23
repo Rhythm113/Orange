@@ -24,7 +24,8 @@ On Windows, in this folder:
 
 The first run builds Orange, which takes a few minutes and needs Rust (see
 "For developers"). Orange only reads the project: it changes nothing in it,
-attacks nothing and sends nothing anywhere.
+attacks nothing and sends nothing anywhere, unless you ask it to use a language
+model (below).
 
 The report always counts every kind of problem, "Running code on the server
 (RCE)" first, even when the count is zero. If it says **"What was not
@@ -44,10 +45,35 @@ Results go to `orange-out/<project name>/`:
 | `orange-plan.yaml` | tools: every finding with its evidence and checks |
 | `openapi.yaml` | tools: every page and parameter found |
 
+### When Orange does not know the framework: let a model read it
+
+If the report says that pages were not found, run it once with `--ask-model`:
+
+```bash
+cargo run --release -p orange-cli -- audit path/to/project --ask-model
+```
+
+**This sends code of the project to the model named in `model.toml`.** To keep
+everything on your own machine, set up a local model first (below). The model
+fills two plain text files in the results folder:
+
+| File | For |
+|------|-----|
+| `guide.md` | how the project works: where its pages are, how addresses are built, what checks a login |
+| `pages.yaml` | one entry per page: address, function, who may open it |
+
+Read both, correct what is wrong (an AI can help you), and run Orange again.
+Your version is always used and never written over. After a change in `guide.md`
+run with `--ask-model` again, so that the pages are listed anew. After a change
+in `pages.yaml` a plain audit is enough and asks no model.
+
+Pages found this way are in `openapi.yaml`, but they are **not checked for
+problems yet**; the report says so.
+
 ### See what a language model would be asked, and the price
 
-Later Orange will also ask a language model. You can already see every question
-and what the answers would cost. This sends nothing and needs no key:
+This shows the questions and what the answers would cost. It sends nothing and
+needs no key:
 
 ```bash
 cargo run --release -p orange-cli -- audit path/to/project --dry-run
@@ -105,14 +131,15 @@ model reads how a project is put together and writes that into simple text files
 which you can correct. Orange's own engine then turns the code into the API spec
 and looks for the problems. A new framework needs no new version of Orange.
 
-That step is being built now. This is what works today, without a model:
+With `--ask-model` Orange finds the pages, parameters and logins of PHP projects
+in other frameworks. This is what works without a model:
 
 | Project | Finds pages, parameters, login and roles | Looks for problems |
 |---------|------------------------------------------|--------------------|
 | PHP without a framework | yes | all: code and command execution (RCE), SQL injection, script injection (XSS), path traversal, unsafe deserialization, open redirects, other users' records (IDOR), broken access checks |
 | CodeIgniter 3 | yes | broken access checks only |
-| CodeIgniter 4, Laravel, Symfony, WordPress | not yet | only in PHP files that are pages of their own |
-| Any other PHP framework | not yet | only in PHP files that are pages of their own |
+| CodeIgniter 4, Laravel, Symfony, WordPress | only with `--ask-model` | only in PHP files that are pages of their own |
+| Any other PHP framework | only with `--ask-model` | only in PHP files that are pages of their own |
 | Other languages | not yet | no |
 
 When Orange cannot read a project or a large part of it, the report says so under
@@ -127,11 +154,25 @@ serves to measure how well the model step reads a framework.
   seeded problems and flags none of the 30 safe look-alikes; each of the 23 was
   confirmed with a live request in Docker.
 - **Connection to language models:** built for Amazon Bedrock, Anthropic,
-  OpenAI-style services and models on your own machine. An audit does not use it
-  yet. A local model has answered; the hosted services were tested only against a
-  stand-in server.
-- **Next:** the model reads the framework and the pages (Phase 5), then helps to
-  find the problems in them (Phase 6).
+  OpenAI-style services and models on your own machine. A local model has
+  answered; the hosted services were tested only against a stand-in server.
+- **A model reads the framework and the pages:** built, with `--ask-model`.
+  Measured with a small free model (`qwen3.5:9b`) on one graphics card with 8 GB,
+  comments taken out of the code first:
+
+  | Sample app | Pages found | Of the pages listed, right | Parameters | Who may open |
+  |------------|-------------|----------------------------|------------|--------------|
+  | CodeIgniter 3, Orange's own reader switched off | 98% | 94% | 98% | 91% |
+  | Slim 4, a framework Orange has no code for | 100% | 100% | 100% | 100% |
+
+  Orange was improved with the help of both apps, so expect less on yours. The
+  very first run on the Slim app gave 100%, 84%, 100% and 62%. Among the wrong
+  answers are open pages that the model called protected: check `open_to` in
+  `pages.yaml`.
+  On two large real projects the same model found 97% of the page functions
+  that Orange's own reader knows. Who may open a page was much weaker: in the
+  larger comparison both gave the same answer for 73% of the pages.
+- **Next:** find the problems in those pages (Phase 6).
 
 The full plan, decisions and results are in [docs/PLAN.md](docs/PLAN.md).
 
@@ -158,7 +199,7 @@ The other commands of `orange`:
 |---------|--------------|
 | `orange scan DIR --out OUT` | only the two YAML files; `--explain` says for every file why it is a page or not |
 | `orange graph DIR --dump dot` | the code graph, as DOT or JSON |
-| `orange eval fixtures` | scores Orange against the known answers of the fixtures |
+| `orange eval fixtures` | scores Orange against the known answers of the fixtures; with `--ask-model --settings FILE` it scores the pages a model finds |
 | `orange schema` | the JSON Schema of `orange-plan.yaml` |
 
 Without `--web-root`, the scan root is the web root, unless it has no PHP file
@@ -181,8 +222,8 @@ roles = ["staff"]
 
 ## Known limits today
 
-- Frameworks: see "Which projects can it check?". The model step that will read
-  any framework is not finished.
+- Frameworks: see "Which projects can it check?". Pages found by a model are not
+  checked for problems yet, and only PHP can be read.
 - CodeIgniter 3: when a settings file is missing from the copy, a warning says
   what Orange assumed.
 - Guards are read from session checks, credential checks, functions and
@@ -194,7 +235,7 @@ roles = ["staff"]
   front-controller dispatch.
 - `.htaccess` deny rules are honoured as Apache would; on nginx those files are
   reachable.
-- No audit asks a model yet; every scan runs as `--no-llm`.
+- A model is asked only with `--ask-model`; `orange scan` never asks one.
 
 ## Layout
 

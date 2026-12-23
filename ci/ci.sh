@@ -75,6 +75,11 @@ stage_openapi() {
     name="$(echo "$fixture" | tr '/' '_')"
     cargo run -q --locked -p orange-cli -- scan "$fixture" --out "$out/$name" --no-llm 2>/dev/null
   done
+  # Pages from a page list, as a model or a person writes it; no model is asked.
+  mkdir -p "$out/list"
+  cp fixtures/php-slim/lists/pages.yaml "$out/list/"
+  cargo run -q --locked -p orange-cli -- audit fixtures/php-slim/workshop --out "$out/list" >/dev/null 2>&1
+  [ "$(grep -c '^  /' "$out/list/openapi.yaml")" -gt 0 ] || { echo "ci: no pages from the page list" >&2; return 1; }
   REDOCLY_TELEMETRY=off REDOCLY_SUPPRESS_NOTIFICATIONS=true REDOCLY_SUPPRESS_UPDATE_NOTICE=true DO_NOT_TRACK=1 NO_COLOR=1 \
     node "$cli" lint --config ci/redocly/redocly.yaml --format stylish "$out"/*/openapi.yaml
 }
@@ -100,7 +105,7 @@ stage_text() {
   return "$bad"
 }
 
-FRAMEWORKS='laravel|lumen|artisan|symfony|wordpress|codeigniter|ci3|drupal|joomla|yii2?|cakephp|zend|laminas|phalcon|fuelphp|magento|django|flask|fastapi|rails|sinatra|spring|struts|expressjs|express|nestjs|nextjs|aspnet'
+FRAMEWORKS='laravel|lumen|artisan|symfony|wordpress|codeigniter|ci3|drupal|joomla|yii2?|cakephp|zend|laminas|phalcon|fuelphp|magento|django|flask|fastapi|rails|sinatra|spring|struts|expressjs|express|nestjs|nextjs|aspnet|slim|flight|leaf|kohana'
 
 # The names in one file, as "line: text". A name counts as a word of its own.
 framework_names() {
